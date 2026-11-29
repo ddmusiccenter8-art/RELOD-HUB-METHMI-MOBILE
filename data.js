@@ -258,11 +258,19 @@ const DB = {
         
         if (shops.length > 0) {
           this._dualSave(this.SHOPS_KEY, shops);
-          let activeId = this.getActiveShopId();
-          if (!activeId || !shops.some(s => s.id === activeId)) {
-            // On a new PC, intelligently prefer 'MAIN SHOP' or the first active shop
-            const mainShop = shops.find(s => s.name && s.name.toUpperCase().includes('MAIN') && s.active !== false);
-            this.setActiveShop(mainShop ? mainShop.id : shops[0].id);
+
+          let branchResolved = false;
+          if (window.App && typeof window.App.resolvePendingBranchShop === 'function') {
+            branchResolved = window.App.resolvePendingBranchShop();
+          }
+
+          if (!branchResolved && (!window.App || !window.App.isBranchCashier())) {
+            let activeId = this.getActiveShopId();
+            if (!activeId || !shops.some(s => s.id === activeId)) {
+              // On a new PC, intelligently prefer 'MAIN SHOP' or the first active shop
+              const mainShop = shops.find(s => s.name && s.name.toUpperCase().includes('MAIN') && s.active !== false);
+              this.setActiveShop(mainShop ? mainShop.id : shops[0].id);
+            }
           }
           if (window.App && window.App.refreshShopSelector) window.App.refreshShopSelector();
           if (window.App && window.App.refreshPage) window.App.refreshPage(window.App.currentPage);

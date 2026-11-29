@@ -25,24 +25,26 @@ const App = {
   currentDenoms: null,
   lastReloadDenominations: null,
 
-  // V63.0 Super Admin vs Cashier Branch Terminal & Login Portal State
+  // V64.0 Super Admin vs Cashier Branch Terminal & Login Portal State
   branchCashierLocked: false,
   lockedBranchId: null,
+  pendingBranchSlug: null,
   currentBranchCashierName: null,
   isBranchSessionAuthenticated: false,
 
   isBranchCashier() {
-    return !!(this.branchCashierLocked && this.lockedBranchId);
+    return !!(this.branchCashierLocked && (this.lockedBranchId || this.pendingBranchSlug));
   },
 
   isSuperAdmin() {
     if (this.isBranchCashier()) return false;
+    if (this.pendingBranchSlug) return false;
     const activeId = DB.getActiveShopId();
     return DB.isMainShop(activeId) || this.isAdminSessionActive();
   },
 
   getBranchLockId() {
-    return this.isBranchCashier() ? this.lockedBranchId : null;
+    return this.lockedBranchId || null;
   },
 
   getBranchSession(shopId) {
@@ -72,52 +74,122 @@ const App = {
     } catch(e) {}
   },
 
+  clearBranchLock() {
+    try {
+      localStorage.removeItem('spt_branch_cashier_lock');
+      localStorage.removeItem('spt_pending_branch');
+      sessionStorage.removeItem('spt_pending_branch');
+    } catch(e) {}
+    this.branchCashierLocked = false;
+    this.lockedBranchId = null;
+    this.pendingBranchSlug = null;
+    this.currentBranchCashierName = null;
+    this.isBranchSessionAuthenticated = false;
+  },
+
+  getBranchParamFromLocation() {
+    try {
+      if (window.location.search) {
+        const urlParams = new URLSearchParams(window.location.search);
+        const b = urlParams.get('branch') || urlParams.get('shop');
+        if (b) return b.trim();
+      }
+      if (window.location.hash && window.location.hash.includes('?')) {
+        const hashQuery = window.location.hash.substring(window.location.hash.indexOf('?'));
+        const hashParams = new URLSearchParams(hashQuery);
+        const b = hashParams.get('branch') || hashParams.get('shop');
+        if (b) return b.trim();
+      }
+      const match = window.location.href.match(/[?&#](branch|shop)=([^&#]+)/i);
+      if (match && match[2]) {
+        return decodeURIComponent(match[2]).trim();
+      }
+    } catch(e) {}
+    return null;
+  },
+
   initBranchModeFromURL() {
     try {
       const urlParams = new URLSearchParams(window.location.search);
-      const branchParam = urlParams.get('branch') || urlParams.get('shop');
       const adminParam = urlParams.get('admin') || urlParams.get('superadmin');
 
       if (adminParam === '1' || adminParam === 'true') {
-        localStorage.removeItem('spt_branch_cashier_lock');
-        this.branchCashierLocked = false;
-        this.lockedBranchId = null;
-        this.currentBranchCashierName = null;
-        this.isBranchSessionAuthenticated = false;
+        this.clearBranchLock();
         const main = DB.getMainShop();
         if (main) DB.setActiveShop(main.id);
         return;
       }
 
+      // 1. Direct URL branch parameter (e.g. ?branch=serunuwara or ?branch=periyapalam)
+      const branchParam = this.getBranchParamFromLocation();
       if (branchParam) {
+        localStorage.setItem('spt_pending_branch', branchParam);
+        sessionStorage.setItem('spt_pending_branch', branchParam);
+        this.pendingBranchSlug = branchParam;
+        this.branchCashierLocked = true;
+
         const foundShop = DB.findShopBySlugOrId(branchParam);
         if (foundShop) {
-          DB.setActiveShop(foundShop.id);
           if (DB.isMainShop(foundShop.id)) {
-            localStorage.removeItem('spt_branch_cashier_lock');
-            this.branchCashierLocked = false;
-            this.lockedBranchId = null;
+            this.clearBranchLock();
+            return;
+          }
+          this.lockedBranchId = foundShop.id;
+          localStorage.setItem('spt_branch_cashier_lock', foundShop.id);
+          DB.setActiveShop(foundShop.id);
+          const session = this.getBranchSession(foundShop.id);
+          if (session && session.cashierName) {
+            this.currentBranchCashierName = session.cashierName;
+            this.isBranchSessionAuthenticated = true;
+          } else {
             this.currentBranchCashierName = null;
             this.isBranchSessionAuthenticated = false;
+          }
+        } else {
+          // Shop data not yet loaded from Firestore on fresh device; stay locked in pending mode
+          this.lockedBranchId = null;
+          this.isBranchSessionAuthenticated = false;
+        }
+        return;
+      }
+
+      // 2. Check stored pending branch
+      const storedPending = localStorage.getItem('spt_pending_branch') || sessionStorage.getItem('spt_pending_branch');
+      if (storedPending) {
+        this.pendingBranchSlug = storedPending;
+        this.branchCashierLocked = true;
+        const foundShop = DB.findShopBySlugOrId(storedPending);
+        if (foundShop) {
+          if (DB.isMainShop(foundShop.id)) {
+            this.clearBranchLock();
+            return;
+          }
+          this.lockedBranchId = foundShop.id;
+          localStorage.setItem('spt_branch_cashier_lock', foundShop.id);
+          DB.setActiveShop(foundShop.id);
+          const session = this.getBranchSession(foundShop.id);
+          if (session && session.cashierName) {
+            this.currentBranchCashierName = session.cashierName;
+            this.isBranchSessionAuthenticated = true;
           } else {
-            localStorage.setItem('spt_branch_cashier_lock', foundShop.id);
-            this.branchCashierLocked = true;
-            this.lockedBranchId = foundShop.id;
-            const session = this.getBranchSession(foundShop.id);
-            if (session && session.cashierName) {
-              this.currentBranchCashierName = session.cashierName;
-              this.isBranchSessionAuthenticated = true;
-            } else {
-              this.currentBranchCashierName = null;
-              this.isBranchSessionAuthenticated = false;
-            }
+            this.currentBranchCashierName = null;
+            this.isBranchSessionAuthenticated = false;
           }
           return;
         }
       }
 
+      // 3. Check existing saved branch lock ID
       const savedLockId = localStorage.getItem('spt_branch_cashier_lock');
       if (savedLockId) {
+        const shops = DB.getShops(false);
+        if (shops.length === 0) {
+          // Shops list still loading from Firebase Cloud! Retain lock!
+          this.branchCashierLocked = true;
+          this.lockedBranchId = savedLockId;
+          this.pendingBranchSlug = savedLockId;
+          return;
+        }
         const lockedShop = DB.getShop(savedLockId);
         if (lockedShop && !DB.isMainShop(lockedShop.id)) {
           this.branchCashierLocked = true;
@@ -132,23 +204,74 @@ const App = {
             this.isBranchSessionAuthenticated = false;
           }
           return;
+        } else if (lockedShop && DB.isMainShop(lockedShop.id)) {
+          this.clearBranchLock();
         } else {
           localStorage.removeItem('spt_branch_cashier_lock');
+          this.clearBranchLock();
         }
+      } else {
+        this.clearBranchLock();
       }
-
-      this.branchCashierLocked = false;
-      this.lockedBranchId = null;
-      this.currentBranchCashierName = null;
-      this.isBranchSessionAuthenticated = false;
     } catch (e) {
       console.warn('initBranchModeFromURL error:', e);
     }
   },
 
+  resolvePendingBranchShop() {
+    try {
+      const slug = this.pendingBranchSlug 
+        || this.getBranchParamFromLocation()
+        || localStorage.getItem('spt_pending_branch') 
+        || sessionStorage.getItem('spt_pending_branch')
+        || localStorage.getItem('spt_branch_cashier_lock');
+      if (!slug) return false;
+
+      const foundShop = DB.findShopBySlugOrId(slug);
+      if (foundShop) {
+        if (DB.isMainShop(foundShop.id)) {
+          this.clearBranchLock();
+          return true;
+        }
+        this.branchCashierLocked = true;
+        this.lockedBranchId = foundShop.id;
+        localStorage.setItem('spt_branch_cashier_lock', foundShop.id);
+        localStorage.setItem('spt_pending_branch', slug);
+        DB.setActiveShop(foundShop.id);
+
+        const session = this.getBranchSession(foundShop.id);
+        if (session && session.cashierName) {
+          this.currentBranchCashierName = session.cashierName;
+          this.isBranchSessionAuthenticated = true;
+          const overlay = document.getElementById('branchCashierLoginOverlay');
+          if (overlay) overlay.style.display = 'none';
+        } else {
+          this.currentBranchCashierName = null;
+          this.isBranchSessionAuthenticated = false;
+          this.renderBranchLoginOverlay();
+        }
+        this.refreshShopSelector();
+        this.updateActiveShopHeaderBadges();
+        this.updateTopBarBadges();
+        this.updateAdminSecurityUI();
+        return true;
+      }
+    } catch(e) {
+      console.warn('resolvePendingBranchShop error:', e);
+    }
+    return false;
+  },
+
   reverifyBranchLock() {
     const savedLock = localStorage.getItem('spt_branch_cashier_lock');
     if (savedLock) {
+      const shops = DB.getShops(false);
+      if (shops.length === 0) {
+        this.branchCashierLocked = true;
+        this.lockedBranchId = savedLock;
+        this.pendingBranchSlug = savedLock;
+        return;
+      }
       const shop = DB.getShop(savedLock);
       if (shop && !DB.isMainShop(shop.id)) {
         this.branchCashierLocked = true;
@@ -163,12 +286,11 @@ const App = {
           this.isBranchSessionAuthenticated = false;
           this.renderBranchLoginOverlay();
         }
+      } else if (shop && DB.isMainShop(shop.id)) {
+        this.clearBranchLock();
       } else {
         localStorage.removeItem('spt_branch_cashier_lock');
-        this.branchCashierLocked = false;
-        this.lockedBranchId = null;
-        this.currentBranchCashierName = null;
-        this.isBranchSessionAuthenticated = false;
+        this.clearBranchLock();
       }
     }
     this.refreshShopSelector();
@@ -178,9 +300,6 @@ const App = {
 
   renderBranchLoginOverlay() {
     if (!this.isBranchCashier()) return;
-    const shopId = this.lockedBranchId;
-    const shop = DB.getShop(shopId);
-    if (!shop) return;
 
     let overlay = document.getElementById('branchCashierLoginOverlay');
     if (!overlay) {
@@ -191,8 +310,73 @@ const App = {
     }
     overlay.style.display = 'flex';
 
-    const cashiers = DB.getShopCashiers(shopId);
     const isSi = I18N.currentLang === 'si';
+    const shopId = this.lockedBranchId;
+    const shop = shopId ? DB.getShop(shopId) : null;
+
+    // IF SHOP DATA IS STILL LOADING FROM FIRESTORE CLOUD
+    if (!shop) {
+      const displaySlug = (this.pendingBranchSlug || 'BRANCH').toUpperCase();
+      overlay.innerHTML = `
+        <div style="
+          background: rgba(30, 41, 59, 0.95);
+          border: 1.5px solid rgba(59, 130, 246, 0.4);
+          box-shadow: 0 20px 50px rgba(0, 0, 0, 0.7), 0 0 35px rgba(59, 130, 246, 0.2);
+          border-radius: 20px;
+          width: 100%;
+          max-width: 430px;
+          padding: 32px 24px;
+          color: #f8fafc;
+          text-align: center;
+          box-sizing: border-box;
+        ">
+          <div style="
+            width: 70px;
+            height: 70px;
+            margin: 0 auto 16px auto;
+            border-radius: 20px;
+            background: linear-gradient(135deg, rgba(2, 132, 199, 0.25), rgba(99, 102, 241, 0.25));
+            border: 1.5px solid rgba(59, 130, 246, 0.45);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 2.3rem;
+            box-shadow: 0 8px 20px rgba(2, 132, 199, 0.3);
+          ">🏪</div>
+          <span class="badge" style="background: rgba(2, 132, 199, 0.25); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4); font-weight: 800; font-size: 0.74rem; padding: 4px 12px; border-radius: 20px; text-transform: uppercase;">
+            🔒 Cashier Terminal
+          </span>
+          <h2 style="font-size: 1.6rem; font-weight: 800; color: #fff; margin: 12px 0 4px 0;">
+            ${displaySlug}
+          </h2>
+          <div style="font-size: 0.82rem; color: #94a3b8; margin-bottom: 22px;">
+            Methmi Mobile POS & Reload Hub
+          </div>
+
+          <div style="background: rgba(15, 23, 42, 0.7); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 14px; padding: 20px 16px; margin-bottom: 20px;">
+            <div style="display: inline-block; width: 34px; height: 34px; border: 3px solid rgba(56, 189, 248, 0.25); border-top-color: #38bdf8; border-radius: 50%; animation: spin 0.8s linear infinite; margin-bottom: 12px;"></div>
+            <div style="font-size: 0.96rem; font-weight: 800; color: #38bdf8; margin-bottom: 6px;">
+              ${isSi ? 'Cloud පද්ධතියෙන් දත්ත ලබාගනිමින් පවතී...' : 'Connecting to Cloud Terminal...'}
+            </div>
+            <div style="font-size: 0.8rem; color: #94a3b8; line-height: 1.45;">
+              ${isSi ? 'ශාඛාවේ තොරතුරු Cloud එකෙන් ලැබෙන තුරු කරුණාකර තත්පර කිහිපයක් රැඳී සිටින්න. තොරතුරු ලැබුණු වහාම Login Form එක ස්වයංක්‍රීයව විවෘත වේ.' : 'Synchronizing branch credentials from Methmi Cloud. The login form will open automatically as soon as data arrives.'}
+            </div>
+          </div>
+
+          <div style="display: flex; gap: 8px; justify-content: center; flex-wrap: wrap;">
+            <button type="button" class="btn btn-sm btn-ghost" onclick="App.resolvePendingBranchShop(); if(!App.lockedBranchId) window.location.reload();" style="border: 1px solid rgba(255,255,255,0.18); color: #cbd5e1; font-size: 0.8rem; padding: 6px 14px;">
+              🔄 ${isSi ? 'නැවත පූරණය කරන්න (Reload)' : 'Retry / Reload'}
+            </button>
+            <button type="button" class="btn btn-sm btn-ghost" onclick="App.promptUnlockSuperAdmin()" style="border: 1px solid rgba(255,255,255,0.1); color: #64748b; font-size: 0.78rem;">
+              👑 Super Admin
+            </button>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    const cashiers = DB.getShopCashiers(shopId);
 
     overlay.innerHTML = `
       <div style="
@@ -442,11 +626,7 @@ const App = {
   promptUnlockSuperAdmin() {
     const isSi = I18N.currentLang === 'si';
     this.showAdminPasswordModal(() => {
-      localStorage.removeItem('spt_branch_cashier_lock');
-      this.branchCashierLocked = false;
-      this.lockedBranchId = null;
-      this.currentBranchCashierName = null;
-      this.isBranchSessionAuthenticated = false;
+      this.clearBranchLock();
       const overlay = document.getElementById('branchCashierLoginOverlay');
       if (overlay) overlay.style.display = 'none';
       const mainShop = DB.getMainShop();
@@ -551,6 +731,7 @@ const App = {
 
     // 3. Background DB & Firebase Initialization (Non-blocking, sub-100ms startup)
     DB.initialize().then(() => {
+      this.resolvePendingBranchShop();
       this.refreshShopSelector();
       this.updateBackupStatus();
       this.updateTopBarBadges();
@@ -565,6 +746,9 @@ const App = {
 
     // Auto-prompt shop creation ONLY if no shops exist after cloud sync had time to resolve (2.5s)
     setTimeout(() => {
+      if (this.isBranchCashier() || this.pendingBranchSlug || localStorage.getItem('spt_pending_branch')) {
+        return; // NEVER show Add Shop modal to branch cashier terminal
+      }
       const shops = DB.getShops();
       if (shops.length === 0) {
         this.showAddShopModal();
@@ -792,7 +976,8 @@ const App = {
     const currentHash = (window.location.hash || '').replace('#', '').split('?')[0];
     if (currentHash !== page && !window.location.hash.includes('sign')) {
       try {
-        window.history.replaceState(null, '', '#' + page);
+        const search = window.location.search || '';
+        window.history.replaceState(null, '', (search ? search : '') + '#' + page);
       } catch (e) {}
     }
     // Update nav
@@ -3709,7 +3894,10 @@ const App = {
       }
 
       const slug = DB.getShopSlug(s);
-      const liveUrl = `https://ddmusiccenter8-art.github.io/RELOD-HUB-METHMI-MOBILE/?branch=${encodeURIComponent(slug)}`;
+      const isLocalhost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+      const liveUrl = isLocalhost 
+        ? `${window.location.origin}${window.location.pathname}?branch=${encodeURIComponent(slug)}`
+        : `https://ddmusiccenter8-art.github.io/RELOD-HUB-METHMI-MOBILE/?branch=${encodeURIComponent(slug)}`;
 
       html += `
         <div class="shop-card ${isActive ? 'active' : ''}" style="cursor: default; border: 2px solid ${isMain ? 'rgba(245,158,11,0.4)' : (isActive ? 'var(--accent-blue)' : 'var(--border-glass)')}; background: ${isMain ? 'linear-gradient(180deg, rgba(245,158,11,0.06), var(--bg-card))' : 'var(--bg-card)'};">
