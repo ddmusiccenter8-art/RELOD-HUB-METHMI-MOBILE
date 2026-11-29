@@ -25,7 +25,7 @@ const App = {
   currentDenoms: null,
   lastReloadDenominations: null,
 
-  // V64.0 Super Admin vs Cashier Branch Terminal & Login Portal State
+  // V65.0 Permanent Settlement & Tombstone Deletion Engine
   branchCashierLocked: false,
   lockedBranchId: null,
   pendingBranchSlug: null,
@@ -9680,6 +9680,9 @@ setShiftViewMode(mode) {
                 <button type="button" class="btn btn-sm btn-success" onclick="App.showAddDevicePaymentModal('${c.id}')" style="font-weight:700; padding:6px 12px;">
                   <span>💵</span> <span>${I18N.t('btn_add_payment') || '+ Add Payment'}</span>
                 </button>
+                <button type="button" class="btn btn-sm btn-primary" onclick="App.promptFullSettleDeviceCredit('${c.id}')" style="font-weight:800; padding:6px 14px; background:linear-gradient(135deg, #10b981 0%, #059669 100%); color:#fff; border:none; border-radius:var(--radius-sm); box-shadow:0 3px 10px rgba(16,185,129,0.35); display:inline-flex; align-items:center; gap:6px;">
+                  <span>✅</span> <span>${I18N.currentLang === 'si' ? 'සම්පූර්ණ පියවීම (Settle)' : 'Full Settle'}</span>
+                </button>
                 <button type="button" class="btn btn-sm btn-ghost" onclick="App.sendWhatsAppReminder('${c.id}')" style="border:1px solid rgba(16,185,129,0.4); color:var(--accent-green); font-weight:700; padding:6px 12px;">
                   <span>💬</span> <span>${I18N.t('btn_whatsapp_remind') || 'WhatsApp Reminder'}</span>
                 </button>
@@ -10565,6 +10568,141 @@ setShiftViewMode(mode) {
       setTimeout(() => {
         this.openCreditAgreementModal(savedRecord.id, 'si');
       }, 200);
+    }
+  },
+
+  promptFullSettleDeviceCredit(creditId) {
+    const credit = DB.getDeviceCredits().find(c => c.id === creditId);
+    if (!credit) return;
+
+    const remaining = credit.balanceDue;
+    const isSi = I18N.currentLang === 'si';
+    const bodyHtml = `
+      <form id="fullSettleDevCreditForm" style="display:flex; flex-direction:column; gap:14px;">
+        <div style="background:var(--bg-glass-card); padding:16px; border-radius:var(--radius-sm); border:1px solid rgba(16,185,129,0.3); text-align:center;">
+          <div style="font-size:2.4rem; margin-bottom:8px;">🤝</div>
+          <div style="font-weight:800; font-size:1.15rem; color:var(--text-primary);">${credit.customerName}</div>
+          <div style="font-size:0.85rem; color:var(--text-secondary); margin-top:2px;">
+            📱 ${credit.phoneModel} ${credit.imeiNumber ? `(IMEI: ${credit.imeiNumber})` : ''}
+          </div>
+          <div style="margin-top:14px; padding:12px; background:rgba(16,185,129,0.1); border-radius:8px; border:1px dashed rgba(16,185,129,0.4);">
+            <div style="font-size:0.85rem; color:var(--text-muted); font-weight:700;">${isSi ? 'පියවීමට ඇති සම්පූර්ණ ශේෂය (Full Balance Due):' : 'Full Remaining Balance Due:'}</div>
+            <div style="font-size:1.8rem; font-weight:900; color:var(--accent-green); margin-top:4px;">${DB.formatCurrency(remaining)}</div>
+          </div>
+        </div>
+
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+          <div class="form-group" style="margin-bottom:0;">
+            <label class="form-label">${isSi ? 'දිනය' : 'Date'}</label>
+            <input type="date" class="form-input" id="fullSettleDate" value="${DB.getTodayDate()}">
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <label class="form-label">${isSi ? 'කැෂියර් / කාර්ය මණ්ඩලය' : 'Cashier'}</label>
+            <input type="text" class="form-input" id="fullSettleCashier" placeholder="Staff Name" value="${(this.currentCashier && this.currentCashier.name) || ''}">
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-bottom:0;">
+          <label class="form-label">${isSi ? 'මුදල් ලැබුණු ආකාරය' : 'Payment Destination'}</label>
+          <select class="form-input" id="fullSettleDest">
+            <option value="cash" selected>💵 ${isSi ? 'සාප්පුවේ මුදල් ලාච්චුවට (Cash in Drawer)' : 'Cash in Drawer'}</option>
+            <option value="none">📝 ${isSi ? 'දැනටමත් වෙනම ගෙවා ඇත (No Drawer Adjustment)' : 'No Drawer Adjustment'}</option>
+          </select>
+        </div>
+
+        <div class="form-group" style="margin-bottom:0;">
+          <label class="form-label">${isSi ? 'සටහන (Optional)' : 'Note'}</label>
+          <input type="text" class="form-input" id="fullSettleNote" value="${isSi ? 'සම්පූර්ණ පියවීම (Full Settlement)' : 'Full Settlement'}">
+        </div>
+
+        <div style="display:flex; gap:10px; margin-top:16px; padding-top:12px; border-top:1px solid rgba(255,255,255,0.12);">
+          <button type="button" class="btn btn-ghost" onclick="App.closeModal()" style="flex:1; padding:12px; font-weight:700;">
+            ${isSi ? 'අවලංගු කරන්න' : 'Cancel'}
+          </button>
+          <button type="button" class="btn btn-success" id="btnConfirmFullSettle" onclick="App.confirmFullSettleDeviceCredit('${creditId}')" style="flex:2; padding:12px; font-weight:800; font-size:1.02rem; background:linear-gradient(135deg, #10b981 0%, #059669 100%); color:#fff; border:none; border-radius:var(--radius-sm); box-shadow:0 4px 15px rgba(16,185,129,0.4); display:flex; align-items:center; justify-content:center; gap:8px; cursor:pointer;">
+            <span>✅</span> <span>${isSi ? 'සම්පූර්ණ පියවීම තහවුරු කරන්න' : 'Confirm Full Settlement'}</span>
+          </button>
+        </div>
+      </form>
+    `;
+
+    this.showModal(
+      isSi ? '✅ ණය ගිවිසුම සම්පූර්ණයෙන් පියවීම (Full Settlement)' : '✅ Full Settlement Confirmation',
+      bodyHtml,
+      [
+        { text: isSi ? 'අවලංගු කරන්න' : 'Cancel', class: 'btn-ghost', onClick: () => this.closeModal() },
+        { text: isSi ? '✅ පියවීම තහවුරු කරන්න' : '✅ Confirm Settle', class: 'btn-success', onClick: () => this.confirmFullSettleDeviceCredit(creditId) }
+      ]
+    );
+  },
+
+  async confirmFullSettleDeviceCredit(creditId) {
+    const isSi = I18N.currentLang === 'si';
+    const date = document.getElementById('fullSettleDate')?.value || DB.getTodayDate();
+    const cashier = document.getElementById('fullSettleCashier')?.value.trim() || '';
+    const destType = document.getElementById('fullSettleDest')?.value || 'cash';
+    const note = document.getElementById('fullSettleNote')?.value.trim() || 'Full Settlement';
+
+    const modalFooter = document.querySelector('.modal-actions');
+    if (modalFooter) modalFooter.style.display = 'none';
+
+    const modalBody = document.getElementById('modalBody') || document.querySelector('.modal-body');
+    if (modalBody) {
+      modalBody.innerHTML = `
+        <div style="text-align:center; padding:30px 16px;">
+          <div style="font-size:3rem; margin-bottom:12px; animation: bounce 1.2s infinite alternate;">☁️</div>
+          <h3 style="font-size:1.2rem; font-weight:800; color:var(--text-primary); margin-bottom:6px;">
+            ${isSi ? 'සම්පූර්ණ පියවීම Cloud වෙත ස්ථිරව සටහන් වේ...' : 'Permanently Recording Full Settlement to Cloud...'}
+          </h3>
+          <p style="font-size:0.85rem; color:var(--text-secondary); margin-bottom:16px;">
+            ${isSi ? 'මෙම ගිවිසුම සදහටම Settled ලෙස තහවුරු වේ...' : 'Locking agreement as 100% completed...'}
+          </p>
+        </div>
+      `;
+    }
+
+    const updated = DB.settleDeviceCredit(creditId, {
+      date,
+      cashier,
+      destination: { type: destType },
+      note
+    });
+
+    try {
+      await DB.syncDeviceCreditToCloud(creditId, updated);
+    } catch (e) {
+      console.warn('Sync error on settle:', e);
+    }
+
+    this.updateTopBarBadges();
+    if (this.currentPage === 'device-credits') {
+      this.renderDeviceCreditsPage();
+    }
+    if (this.currentPage === 'dashboard') {
+      this.renderDashboard();
+    }
+    this.updateDashboardShiftStatusBanner();
+
+    if (modalBody && updated) {
+      modalBody.innerHTML = `
+        <div style="text-align:center; padding:30px 16px;">
+          <div style="font-size:3.5rem; margin-bottom:12px;">🎉</div>
+          <h3 style="font-size:1.3rem; font-weight:800; color:var(--accent-green); margin-bottom:8px;">
+            ${isSi ? 'ණය ගිවිසුම සම්පූර්ණයෙන් පියවා අවසන්!' : 'Agreement 100% Fully Settled!'}
+          </h3>
+          <p style="font-size:0.88rem; color:var(--text-secondary); margin-bottom:20px;">
+            ${isSi ? 'දත්ත ගබඩාවේ සහ Cloud හි ස්ථිරවම Settled ලෙස සටහන් විය. නැවත කිසිදා Active නොවේ.' : 'Permanently locked as settled in Database & Cloud.'}
+          </p>
+          <div style="display:flex; justify-content:center; gap:10px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-success" onclick="App.sendDevicePaymentReceipt('${creditId}')" style="background:#16a34a; font-weight:800; padding:10px 22px; font-size:0.95rem; border:none; box-shadow:0 4px 14px rgba(22,163,74,0.4); display:flex; align-items:center; gap:8px; cursor:pointer;">
+              <span>📲</span> <span>${isSi ? 'WhatsApp රිසිට්පත යවන්න' : 'Send WhatsApp Receipt'}</span>
+            </button>
+            <button type="button" class="btn btn-primary" onclick="App.closeModal(); App.renderDeviceCreditsPage();" style="font-weight:800; padding:10px 24px; font-size:0.95rem;">
+              🚀 ${isSi ? 'සම්පූර්ණයි (Done)' : 'Done'}
+            </button>
+          </div>
+        </div>
+      `;
     }
   },
 
