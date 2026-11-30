@@ -87,6 +87,42 @@ const App = {
     this.isBranchSessionAuthenticated = false;
   },
 
+  checkVersionUpdate() {
+    const CURRENT_VERSION = '66.0';
+    try {
+      const lastVersion = localStorage.getItem('spt_app_version');
+      if (lastVersion !== CURRENT_VERSION) {
+        localStorage.setItem('spt_app_version', CURRENT_VERSION);
+        if (lastVersion && 'caches' in window) {
+          caches.keys().then(keys => {
+            return Promise.all(keys.filter(k => k !== 'shop-tracker-v66.0').map(k => caches.delete(k)));
+          });
+        }
+      }
+    } catch(e) {}
+  },
+
+  async forceReloadApp() {
+    if (this.showToast) this.showToast('🔄 Updating to latest version & clearing old cache...', 'info');
+    try {
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map(k => caches.delete(k)));
+      }
+      if ('serviceWorker' in navigator) {
+        const registrations = await navigator.serviceWorker.getRegistrations();
+        for (const reg of registrations) {
+          await reg.unregister();
+        }
+      }
+      localStorage.setItem('spt_app_version', '66.0');
+    } catch (e) {
+      console.warn('Cache clear error:', e);
+    }
+    const cleanUrl = window.location.origin + window.location.pathname + '?v=' + Date.now() + window.location.hash;
+    window.location.href = cleanUrl;
+  },
+
   getBranchParamFromLocation() {
     try {
       if (window.location.search) {
@@ -673,6 +709,7 @@ const App = {
 
   // ---- Initialize (Instant Sub-100ms Render) ----
   init() {
+    this.checkVersionUpdate();
     // 0. Initialize Branch Lock & Role from URL / Storage
     this.initBranchModeFromURL();
     if (this.isBranchCashier() && !this.isBranchSessionAuthenticated) {

@@ -121,6 +121,9 @@
 
       <!-- Sidebar Footer -->
       <div class="sidebar-footer">
+        <button type="button" onclick="App.forceReloadApp()" style="margin-bottom:8px; background:linear-gradient(135deg, #059669, #10b981); color:#fff; border:none; font-weight:800; border-radius:6px; padding:9px; width:100%; cursor:pointer; font-size:0.85rem; box-shadow:0 2px 8px rgba(16,185,129,0.35);">
+          🔄 Update / Reload App
+        </button>
         <button id="exportBtn" data-i18n="btn_export">📤 Data Backup / Export</button>
         <button id="importBtn" style="margin-top:8px;" data-i18n="btn_import">📥 Data Import / Restore</button>
         <input type="file" id="importFile" accept=".json" style="display:none;">
@@ -180,6 +183,9 @@
           </button>
           <button type="button" class="btn btn-sm btn-ghost" onclick="App.navigateTo('credits')" style="font-weight:700; padding:8px 14px; border:1px solid var(--border-glass); margin-left:auto; display:inline-flex; align-items:center; gap:6px; border-radius:8px;">
             <span>📒</span> <span>Ledger & Settle</span>
+          </button>
+          <button type="button" class="btn btn-sm" onclick="App.forceReloadApp()" title="Clear Cache & Update to Latest Version" style="font-weight:800; padding:8px 14px; background:linear-gradient(135deg, #10b981, #059669); color:#fff; border:none; display:inline-flex; align-items:center; gap:6px; border-radius:8px; cursor:pointer; box-shadow:0 2px 8px rgba(16,185,129,0.35);">
+            <span>🔄</span> <span>Update / Reload App</span>
           </button>
         </div>
       </div>

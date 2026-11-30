@@ -2868,7 +2868,14 @@ const DB = {
   getDeviceCredits(shopId = null) {
     try {
       const all = this._getStorage(this.DEVICE_CREDITS_KEY, []);
-      const filtered = all.filter(c => c && !c.deleted && !this._isIdDeleted('device_credit', c.id));
+      const filtered = all.filter(c => c && !c.deleted && !this._isIdDeleted('device_credit', c.id)).map(c => {
+        ['customerPhoto', 'devicePhoto', 'nicFrontPhoto', 'nicBackPhoto', 'signature', 'receiptPhoto'].forEach(p => {
+          if (c[p] === '[stored_in_idb]' || (typeof c[p] === 'string' && c[p].includes('[stored_in_idb]'))) {
+            c[p] = '';
+          }
+        });
+        return c;
+      });
       if (shopId && shopId !== 'all') {
         const isMain = this.isMainShop(shopId);
         return filtered.filter(c => c.shopId === shopId || (isMain && !c.shopId));
