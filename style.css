@@ -2992,7 +2992,18 @@ select option {
 
 @keyframes shimmer {
   0% { transform: translateX(-100%); }
-  100% { transform: translateX(200%); }
+  100% { transform: translateX(220%); }
+}
+
+@keyframes bounce {
+  0% { transform: translateY(0px) scale(1); }
+  100% { transform: translateY(-8px) scale(1.06); }
+}
+
+@keyframes scalePop {
+  0% { transform: scale(0.6); opacity: 0; }
+  70% { transform: scale(1.1); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
 }
 
 /* --- Universal Data Table, Sticky Header/Action & Always-Visible Scrollbar (v54.0 Cyber Theme) --- */

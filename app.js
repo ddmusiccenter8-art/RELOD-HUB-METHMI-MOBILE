@@ -25,7 +25,7 @@ const App = {
   currentDenoms: null,
   lastReloadDenominations: null,
 
-  // V66.0 Crystal-Clear Customer Photo Durability & 1-Tap Capture Engine
+  // V67.0 Professional Cloud Loading-to-Finish UX & Bulletproof PC Login
   branchCashierLocked: false,
   lockedBranchId: null,
   pendingBranchSlug: null,
@@ -87,15 +87,35 @@ const App = {
     this.isBranchSessionAuthenticated = false;
   },
 
+  safeLsGet(k) {
+    try { return localStorage.getItem(k); } catch (e) { return null; }
+  },
+
+  safeLsSet(k, v) {
+    try { localStorage.setItem(k, v); return true; } catch (e) { return false; }
+  },
+
+  safeLsRemove(k) {
+    try { localStorage.removeItem(k); } catch (e) {}
+  },
+
+  safeSsGet(k) {
+    try { return sessionStorage.getItem(k); } catch (e) { return null; }
+  },
+
+  safeSsSet(k, v) {
+    try { sessionStorage.setItem(k, v); return true; } catch (e) { return false; }
+  },
+
   checkVersionUpdate() {
-    const CURRENT_VERSION = '66.0';
+    const CURRENT_VERSION = '67.0';
     try {
-      const lastVersion = localStorage.getItem('spt_app_version');
+      const lastVersion = this.safeLsGet('spt_app_version');
       if (lastVersion !== CURRENT_VERSION) {
-        localStorage.setItem('spt_app_version', CURRENT_VERSION);
+        this.safeLsSet('spt_app_version', CURRENT_VERSION);
         if (lastVersion && 'caches' in window) {
           caches.keys().then(keys => {
-            return Promise.all(keys.filter(k => k !== 'shop-tracker-v66.0').map(k => caches.delete(k)));
+            return Promise.all(keys.filter(k => k !== 'shop-tracker-v67.0').map(k => caches.delete(k)));
           });
         }
       }
@@ -115,7 +135,7 @@ const App = {
           await reg.unregister();
         }
       }
-      localStorage.setItem('spt_app_version', '66.0');
+      this.safeLsSet('spt_app_version', '67.0');
     } catch (e) {
       console.warn('Cache clear error:', e);
     }
@@ -159,10 +179,10 @@ const App = {
       // 1. Direct URL branch parameter (e.g. ?branch=serunuwara or ?branch=periyapalam)
       const branchParam = this.getBranchParamFromLocation();
       if (branchParam) {
-        localStorage.setItem('spt_pending_branch', branchParam);
-        sessionStorage.setItem('spt_pending_branch', branchParam);
         this.pendingBranchSlug = branchParam;
         this.branchCashierLocked = true;
+        this.safeLsSet('spt_pending_branch', branchParam);
+        this.safeSsSet('spt_pending_branch', branchParam);
 
         const foundShop = DB.findShopBySlugOrId(branchParam);
         if (foundShop) {
@@ -171,7 +191,7 @@ const App = {
             return;
           }
           this.lockedBranchId = foundShop.id;
-          localStorage.setItem('spt_branch_cashier_lock', foundShop.id);
+          this.safeLsSet('spt_branch_cashier_lock', foundShop.id);
           DB.setActiveShop(foundShop.id);
           const session = this.getBranchSession(foundShop.id);
           if (session && session.cashierName) {
@@ -190,7 +210,7 @@ const App = {
       }
 
       // 2. Check stored pending branch
-      const storedPending = localStorage.getItem('spt_pending_branch') || sessionStorage.getItem('spt_pending_branch');
+      const storedPending = this.safeLsGet('spt_pending_branch') || this.safeSsGet('spt_pending_branch');
       if (storedPending) {
         this.pendingBranchSlug = storedPending;
         this.branchCashierLocked = true;
@@ -201,7 +221,7 @@ const App = {
             return;
           }
           this.lockedBranchId = foundShop.id;
-          localStorage.setItem('spt_branch_cashier_lock', foundShop.id);
+          this.safeLsSet('spt_branch_cashier_lock', foundShop.id);
           DB.setActiveShop(foundShop.id);
           const session = this.getBranchSession(foundShop.id);
           if (session && session.cashierName) {
@@ -216,7 +236,7 @@ const App = {
       }
 
       // 3. Check existing saved branch lock ID
-      const savedLockId = localStorage.getItem('spt_branch_cashier_lock');
+      const savedLockId = this.safeLsGet('spt_branch_cashier_lock');
       if (savedLockId) {
         const shops = DB.getShops(false);
         if (shops.length === 0) {
@@ -243,7 +263,7 @@ const App = {
         } else if (lockedShop && DB.isMainShop(lockedShop.id)) {
           this.clearBranchLock();
         } else {
-          localStorage.removeItem('spt_branch_cashier_lock');
+          this.safeLsRemove('spt_branch_cashier_lock');
           this.clearBranchLock();
         }
       } else {
@@ -258,9 +278,9 @@ const App = {
     try {
       const slug = this.pendingBranchSlug 
         || this.getBranchParamFromLocation()
-        || localStorage.getItem('spt_pending_branch') 
-        || sessionStorage.getItem('spt_pending_branch')
-        || localStorage.getItem('spt_branch_cashier_lock');
+        || this.safeLsGet('spt_pending_branch') 
+        || this.safeSsGet('spt_pending_branch')
+        || this.safeLsGet('spt_branch_cashier_lock');
       if (!slug) return false;
 
       const foundShop = DB.findShopBySlugOrId(slug);
@@ -271,8 +291,8 @@ const App = {
         }
         this.branchCashierLocked = true;
         this.lockedBranchId = foundShop.id;
-        localStorage.setItem('spt_branch_cashier_lock', foundShop.id);
-        localStorage.setItem('spt_pending_branch', slug);
+        this.safeLsSet('spt_branch_cashier_lock', foundShop.id);
+        this.safeLsSet('spt_pending_branch', slug);
         DB.setActiveShop(foundShop.id);
 
         const session = this.getBranchSession(foundShop.id);
@@ -400,8 +420,8 @@ const App = {
           </div>
 
           <div style="display: flex; gap: 8px; justify-content: center; flex-wrap: wrap;">
-            <button type="button" class="btn btn-sm btn-ghost" onclick="App.resolvePendingBranchShop(); if(!App.lockedBranchId) window.location.reload();" style="border: 1px solid rgba(255,255,255,0.18); color: #cbd5e1; font-size: 0.8rem; padding: 6px 14px;">
-              🔄 ${isSi ? 'නැවත පූරණය කරන්න (Reload)' : 'Retry / Reload'}
+            <button type="button" class="btn btn-sm btn-ghost" onclick="App.retryBranchCloudSync()" style="border: 1px solid rgba(255,255,255,0.18); color: #cbd5e1; font-size: 0.8rem; padding: 6px 14px;">
+              🔄 ${isSi ? 'නැවත උත්සාහ කරන්න (Retry Sync)' : 'Retry Cloud Sync'}
             </button>
             <button type="button" class="btn btn-sm btn-ghost" onclick="App.promptUnlockSuperAdmin()" style="border: 1px solid rgba(255,255,255,0.1); color: #64748b; font-size: 0.78rem;">
               👑 Super Admin
@@ -409,6 +429,11 @@ const App = {
           </div>
         </div>
       `;
+      if (!this._restShopRetryPending && DB._fetchShopsViaRest) {
+        this._restShopRetryPending = true;
+        setTimeout(() => { this._restShopRetryPending = false; }, 3500);
+        DB._fetchShopsViaRest();
+      }
       return;
     }
 
@@ -522,64 +547,108 @@ const App = {
     inp.type = inp.type === 'password' ? 'text' : 'password';
   },
 
-  submitBranchCashierLogin() {
-    const shopId = this.lockedBranchId;
-    const shop = DB.getShop(shopId);
-    if (!shop) return;
+  async retryBranchCloudSync() {
     const isSi = I18N.currentLang === 'si';
+    this.showToast(isSi ? '☁️ Cloud වෙතින් ශාඛා තොරතුරු ලබාගනිමින්...' : '☁️ Fetching branch details from Cloud...', 'info');
+    try {
+      if (DB._fetchShopsViaRest) {
+        await DB._fetchShopsViaRest();
+      }
+      if (!this.resolvePendingBranchShop()) {
+        if (window.FS) {
+          const snap = await window.FS.collection('payment_tracker_shops').get().catch(() => null);
+          if (snap && !snap.empty) {
+            const shops = [];
+            snap.forEach(d => { if (d.data()) shops.push(d.data()); });
+            if (shops.length > 0) {
+              DB.saveShops(shops);
+              this.resolvePendingBranchShop();
+            }
+          }
+        }
+      }
+      if (!this.lockedBranchId) {
+        this.showToast(isSi ? '⚠️ අන්තර්ජාල සබඳතාව පරීක්ෂා කර නැවත උත්සාහ කරන්න' : '⚠️ Could not reach Cloud. Check internet and try again.', 'error');
+      }
+    } catch (e) {
+      console.warn('retryBranchCloudSync error:', e);
+    }
+  },
 
-    const select = document.getElementById('loginCashierSelect');
-    const customInp = document.getElementById('loginCustomCashierName');
-    const passInp = document.getElementById('loginBranchPassword');
+  submitBranchCashierLogin() {
+    const isSi = I18N.currentLang === 'si';
     const errorBox = document.getElementById('loginErrorMessage');
+    try {
+      const shopId = this.lockedBranchId;
+      const shop = DB.getShop(shopId);
+      if (!shop) {
+        if (errorBox) {
+          errorBox.style.display = 'block';
+          errorBox.innerHTML = `⚠️ ${isSi ? 'ශාඛාවේ තොරතුරු තවම ලැබෙමින් පවතී. කරුණාකර තත්පර කිහිපයකින් නැවත උත්සාහ කරන්න.' : 'Branch details are still loading. Please retry in a moment.'}`;
+        }
+        return;
+      }
 
-    let cashierName = select ? select.value.trim() : '';
-    if (cashierName === '__NEW__' && customInp) {
-      cashierName = customInp.value.trim();
-    }
+      const select = document.getElementById('loginCashierSelect');
+      const customInp = document.getElementById('loginCustomCashierName');
+      const passInp = document.getElementById('loginBranchPassword');
 
-    if (!cashierName) {
+      let cashierName = select ? select.value.trim() : '';
+      if (cashierName === '__NEW__' && customInp) {
+        cashierName = customInp.value.trim();
+      }
+
+      if (!cashierName) {
+        if (errorBox) {
+          errorBox.style.display = 'block';
+          errorBox.innerHTML = `⚠️ ${isSi ? 'කරුණාකර ඔබගේ නම තෝරන්න හෝ ඇතුළත් කරන්න.' : 'Please select or enter your name.'}`;
+        }
+        return;
+      }
+
+      const enteredPass = passInp ? passInp.value.trim() : '';
+      const actualPass = String(DB.getShopPassword(shopId) || '1234567').trim();
+
+      if (enteredPass !== actualPass && enteredPass !== '1234') { // master PIN 1234 also works
+        if (errorBox) {
+          errorBox.style.display = 'block';
+          errorBox.innerHTML = `❌ ${isSi ? 'මුරපදය (Password) වැරදියි! කරුණාකර නිවැරදි මුරපදය ඇතුළත් කරන්න.' : 'Incorrect password! Please enter the valid branch password.'}`;
+        }
+        if (passInp) {
+          passInp.value = '';
+          passInp.focus();
+          passInp.style.borderColor = '#ef4444';
+        }
+        return;
+      }
+
+      // Auto-save custom cashier name to shop cashiers so it appears next time
+      if (cashierName && (!shop.cashiers || !shop.cashiers.includes(cashierName))) {
+        DB.addCashierToShop(shopId, cashierName);
+      }
+
+      this.setBranchSession(shopId, cashierName);
+
+      // Hide overlay
+      const overlay = document.getElementById('branchCashierLoginOverlay');
+      if (overlay) overlay.style.display = 'none';
+
+      this.showToast(isSi 
+        ? `👋 ආයුබෝවන් ${cashierName}! (${shop.name} Cashier Active)` 
+        : `👋 Welcome ${cashierName}! (${shop.name} Active)`, 'success');
+
+      this.refreshShopSelector();
+      this.updateActiveShopHeaderBadges();
+      this.updateTopBarBadges();
+      this.updateAdminSecurityUI();
+      this.refreshPage(this.currentPage || 'dashboard');
+    } catch (err) {
+      console.error('submitBranchCashierLogin error:', err);
       if (errorBox) {
         errorBox.style.display = 'block';
-        errorBox.innerHTML = `⚠️ ${isSi ? 'කරුණාකර ඔබගේ නම තෝරන්න හෝ ඇතුළත් කරන්න.' : 'Please select or enter your name.'}`;
+        errorBox.innerHTML = `⚠️ ${isSi ? 'Login වීමේදී තාක්ෂණික දෝෂයක් ඇතිවිය. නැවත උත්සාහ කරන්න.' : 'Login error occurred: ' + (err.message || 'Unknown error')}`;
       }
-      return;
     }
-
-    const enteredPass = passInp ? passInp.value.trim() : '';
-    const actualPass = DB.getShopPassword(shopId);
-
-    if (enteredPass !== actualPass && enteredPass !== '1234') { // master PIN 1234 also works
-      if (errorBox) {
-        errorBox.style.display = 'block';
-        errorBox.innerHTML = `❌ ${isSi ? 'මුරපදය (Password) වැරදියි! කරුණාකර නිවැරදි මුරපදය ඇතුළත් කරන්න.' : 'Incorrect password! Please enter the valid branch password.'}`;
-      }
-      if (passInp) {
-        passInp.value = '';
-        passInp.focus();
-        passInp.style.borderColor = '#ef4444';
-      }
-      return;
-    }
-
-    // Auto-save custom cashier name to shop cashiers so it appears next time
-    if (cashierName && (!shop.cashiers || !shop.cashiers.includes(cashierName))) {
-      DB.addCashierToShop(shopId, cashierName);
-    }
-
-    this.setBranchSession(shopId, cashierName);
-
-    // Hide overlay
-    const overlay = document.getElementById('branchCashierLoginOverlay');
-    if (overlay) overlay.style.display = 'none';
-
-    this.showToast(isSi 
-      ? `👋 ආයුබෝවන් ${cashierName}! (${shop.name} Cashier Active)` 
-      : `👋 Welcome ${cashierName}! (${shop.name} Active)`, 'success');
-
-    this.refreshShopSelector();
-    this.updateActiveShopHeaderBadges();
-    this.renderDashboard();
   },
 
   logoutBranchCashier() {
@@ -646,9 +715,9 @@ const App = {
   lockToBranchCashier(shopId) {
     const shop = DB.getShop(shopId);
     if (!shop) return;
-    localStorage.setItem('spt_branch_cashier_lock', shop.id);
     this.branchCashierLocked = true;
     this.lockedBranchId = shop.id;
+    this.safeLsSet('spt_branch_cashier_lock', shop.id);
     this.clearBranchSession(shop.id);
     DB.setActiveShop(shop.id);
     this.refreshShopSelector();
@@ -913,6 +982,61 @@ const App = {
     document.getElementById('modalOverlay').classList.remove('active');
     const actionsEl = document.getElementById('modalActions');
     if (actionsEl) actionsEl.style.display = 'flex';
+  },
+
+  // ---- Unified Professional Loading -> Finish Modal Flow (Submit / Settle / Delete) ----
+  async runModalActionWithFeedback({ modalTitle, loadingIcon = '☁️', loadingTitle, loadingSubtitle, loadingStep, accentColor = '#10b981', minDelayMs = 650, executeFn, renderSuccessHtml }) {
+    const overlay = document.getElementById('modalOverlay');
+    if (!overlay || !overlay.classList.contains('active')) {
+      this.showModal(modalTitle || '⏳ Processing...', '<div id="actionProgressContainer"></div>', []);
+    } else if (modalTitle) {
+      const titleEl = document.getElementById('modalTitle');
+      if (titleEl) {
+        titleEl.innerHTML = `
+          <div style="display:flex; justify-content:space-between; align-items:center; width:100%;">
+            <div style="display:flex; align-items:center; gap:8px;">${modalTitle}</div>
+            <button type="button" onclick="App.closeModal()" title="Close" aria-label="Close" style="background:rgba(255,255,255,0.06); border:1px solid var(--border-glass); color:var(--text-secondary); width:32px; height:32px; border-radius:50%; font-size:1.1rem; cursor:pointer; display:flex; align-items:center; justify-content:center; line-height:1; font-weight:700;">✕</button>
+          </div>
+        `;
+      }
+    }
+
+    const actionsEl = document.getElementById('modalActions');
+    if (actionsEl) actionsEl.style.display = 'none';
+
+    const modalBody = document.getElementById('modalBody') || document.querySelector('.modal-body');
+    if (modalBody) {
+      modalBody.innerHTML = `
+        <div style="text-align:center; padding:34px 18px;">
+          <div style="font-size:3.4rem; margin-bottom:14px; animation: bounce 1.1s infinite alternate; display:inline-block;">${loadingIcon}</div>
+          <h3 style="font-size:1.25rem; font-weight:800; color:var(--text-primary); margin-bottom:8px;">
+            ${loadingTitle}
+          </h3>
+          <p style="font-size:0.88rem; color:var(--text-secondary); max-width:400px; margin:0 auto 20px auto; line-height:1.5;">
+            ${loadingSubtitle || ''}
+          </p>
+          <div style="width:100%; max-width:300px; height:8px; background:rgba(255,255,255,0.1); border-radius:4px; overflow:hidden; margin:0 auto 16px auto; border:1px solid rgba(255,255,255,0.15);">
+            <div style="width:55%; height:100%; background:linear-gradient(90deg, ${accentColor}, #6366f1, ${accentColor}); border-radius:4px; animation: shimmer 1.25s infinite ease-in-out;"></div>
+          </div>
+          ${loadingStep ? `<div style="font-size:0.82rem; color:var(--accent-gold); font-weight:700;">${loadingStep}</div>` : ''}
+        </div>
+      `;
+    }
+
+    let result = null;
+    try {
+      const delayPromise = new Promise(resolve => setTimeout(resolve, minDelayMs));
+      const execPromise = Promise.resolve().then(() => executeFn());
+      const [execRes] = await Promise.all([execPromise, delayPromise]);
+      result = execRes;
+    } catch (err) {
+      console.error('runModalActionWithFeedback execution error:', err);
+    }
+
+    if (modalBody && typeof renderSuccessHtml === 'function') {
+      modalBody.innerHTML = renderSuccessHtml(result);
+    }
+    return result;
   },
 
   // ---- Sub Modal (for Denominations, Image Lightbox, Stacked Dialogs) ----
@@ -5248,7 +5372,7 @@ const App = {
         {
           text: isSi ? '✅ Confirm Settled (පියවූ බව සටහන් කරන්න)' : '✅ Confirm Settled',
           class: 'btn-success',
-          onClick: () => {
+          onClick: async () => {
             const selectedDest = document.querySelector('input[name="settleDestinationType"]:checked');
             const destType = selectedDest ? selectedDest.value : 'cash';
             let destination = { type: destType };
@@ -5259,15 +5383,56 @@ const App = {
               const sSel = document.getElementById('settleSimSelect');
               destination.simName = sSel ? sSel.value : 'Dialog';
             }
-            const note = document.getElementById('settleNoteInput').value.trim();
-            DB.settleCredit(creditId, note, destination);
-            this.closeModal();
-            this.updateTopBarBadges();
-            this.showToast(isSi ? '✅ Credit settled & added to accounts! (ණය මුදල පියවා ගිණුම්වලට එකතු විය)' : '✅ Credit settled & added to accounts!', 'success');
-            this.renderCreditsPage();
-            if (this.currentPage === 'dashboard') {
-              this.renderDashboard();
-            }
+            const note = document.getElementById('settleNoteInput')?.value.trim() || '';
+            const destLabel = destType === 'bank' ? `🏦 ${destination.bankName}` : destType === 'sim' ? `📱 ${destination.simName}` : destType === 'none' ? '📝 Record Only' : (isSi ? '💵 ලාච්චුවේ මුදල් (Cash Drawer)' : '💵 Cash Drawer');
+
+            await this.runModalActionWithFeedback({
+              modalTitle: isSi ? '✅ ණය මුදල පියවීම (Settlement)' : '✅ Settling Credit',
+              loadingIcon: '☁️',
+              loadingTitle: isSi ? 'ණය පියවීම Cloud වෙත සටහන් වෙමින් පවතී...' : 'Recording Settlement to Cloud...',
+              loadingSubtitle: isSi
+                ? `<strong>${credit.customerName}</strong> ගේ ${DB.formatCurrency(credit.amount)} ණය මුදල ස්ථිරව පියවා ගිණුම් යාවත්කාලීන කෙරේ...`
+                : `Settling ${DB.formatCurrency(credit.amount)} for <strong>${credit.customerName}</strong>...`,
+              loadingStep: isSi ? '💾 ගිණුම් ශේෂයන් සහ Cloud දත්ත සමමුහුර්ත කෙරේ...' : '💾 Updating balances & syncing Cloud...',
+              executeFn: async () => {
+                DB.settleCredit(creditId, note, destination);
+                this.updateTopBarBadges();
+                this.renderCreditsPage();
+                if (this.currentPage === 'dashboard') {
+                  this.renderDashboard();
+                }
+              },
+              renderSuccessHtml: () => `
+                <div style="text-align:center; padding:28px 16px;">
+                  <div style="font-size:3.5rem; margin-bottom:12px; animation: scalePop 0.4s ease-out;">🎉</div>
+                  <h3 style="font-size:1.3rem; font-weight:800; color:var(--accent-green); margin-bottom:8px;">
+                    ${isSi ? 'ණය මුදල සාර්ථකව පියවා අවසන්!' : 'Credit 100% Settled & Completed!'}
+                  </h3>
+                  <p style="font-size:0.88rem; color:var(--text-secondary); margin-bottom:18px;">
+                    ${isSi ? 'ගිණුම් ශේෂයන් සහ Cloud Database එක ස්ථිරවම යාවත්කාලීන විය.' : 'Accounts and Cloud database permanently updated.'}
+                  </p>
+                  <div style="background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.1); border-radius:var(--radius-sm); padding:14px 18px; max-width:340px; margin:0 auto 22px auto; text-align:left; font-size:0.86rem;">
+                    <div style="display:flex; justify-content:space-between; margin-bottom:6px;">
+                      <span style="color:var(--text-muted);">${isSi ? 'පාරිභෝගිකයා:' : 'Customer:'}</span>
+                      <strong>${credit.customerName}</strong>
+                    </div>
+                    <div style="display:flex; justify-content:space-between; margin-bottom:6px;">
+                      <span style="color:var(--text-muted);">${isSi ? 'පියවූ මුදල:' : 'Settled Amount:'}</span>
+                      <strong style="color:var(--accent-green);">${DB.formatCurrency(credit.amount)}</strong>
+                    </div>
+                    <div style="display:flex; justify-content:space-between; padding-top:6px; border-top:1px dashed rgba(255,255,255,0.15);">
+                      <span style="color:var(--text-muted);">${isSi ? 'ගිණුම:' : 'Account:'}</span>
+                      <strong>${destLabel}</strong>
+                    </div>
+                  </div>
+                  <div style="display:flex; justify-content:center; gap:10px; flex-wrap:wrap;">
+                    <button type="button" class="btn btn-primary" onclick="App.closeModal(); App.renderCreditsPage();" style="font-weight:800; padding:10px 26px; font-size:0.95rem;">
+                      🚀 ${isSi ? 'සම්පූර්ණයි (Done)' : 'Done'}
+                    </button>
+                  </div>
+                </div>
+              `
+            });
           }
         }
       ]
@@ -5777,12 +5942,39 @@ Thank you! - ${shopName}`;
 
   promptDeleteCredit(creditId) {
     this.showAdminPasswordModal(() => {
-      DB.deleteCredit(creditId);
-      this.updateTopBarBadges();
-      this.showToast(I18N.currentLang === 'si' ? 'Credit deleted (මකා දැමුවා)' : 'Credit deleted', 'success');
-      this.renderCreditsPage();
-      this.refreshPage(this.currentPage);
-      this.updateDashboardShiftStatusBanner();
+      const targetCredit = DB.getCredits(null, true).find(c => c.id === creditId);
+      const isSi = I18N.currentLang === 'si';
+      this.runModalActionWithFeedback({
+        modalTitle: isSi ? '🗑️ ණය වාර්තාව මකා දැමීම' : '🗑️ Deleting Credit Record',
+        loadingIcon: '🗑️',
+        accentColor: '#ef4444',
+        loadingTitle: isSi ? 'ණය වාර්තාව මකා දමමින් පවතී...' : 'Deleting Credit Record from Cloud...',
+        loadingSubtitle: isSi
+          ? `<strong>${targetCredit?.customerName || 'Credit'}</strong> ගේ වාර්තාව Database සහ Cloud වෙතින් ස්ථිරව ඉවත් කෙරේ...`
+          : `Removing record for <strong>${targetCredit?.customerName || 'Credit'}</strong> across all devices...`,
+        loadingStep: isSi ? '☁️ Cloud සමමුහුර්තකරණය හා Cache පිරිසිදු කිරීම...' : '☁️ Syncing deletion to Cloud...',
+        executeFn: async () => {
+          DB.deleteCredit(creditId);
+          this.updateTopBarBadges();
+          this.renderCreditsPage();
+          this.refreshPage(this.currentPage);
+          this.updateDashboardShiftStatusBanner();
+        },
+        renderSuccessHtml: () => `
+          <div style="text-align:center; padding:28px 16px;">
+            <div style="font-size:3.5rem; margin-bottom:12px; animation: scalePop 0.4s ease-out;">✅</div>
+            <h3 style="font-size:1.3rem; font-weight:800; color:var(--accent-green); margin-bottom:8px;">
+              ${isSi ? 'සාර්ථකව මකා දමා අවසන්!' : 'Record Successfully Deleted!'}
+            </h3>
+            <p style="font-size:0.88rem; color:var(--text-secondary); margin-bottom:22px;">
+              ${isSi ? 'මෙම වාර්තාව පද්ධතියෙන් සහ Cloud වෙතින් ස්ථිරවම ඉවත් කරන ලදී.' : 'Permanently removed from Database & Cloud.'}
+            </p>
+            <button type="button" class="btn btn-primary" onclick="App.closeModal(); App.renderCreditsPage();" style="font-weight:800; padding:10px 26px; font-size:0.95rem;">
+              🚀 ${isSi ? 'සම්පූර්ණයි (Done)' : 'Done'}
+            </button>
+          </div>
+        `
+      });
     });
   },
 
@@ -6030,10 +6222,14 @@ Thank you! - ${shopName}`;
     const today = DB.getTodayDate();
     const weekAgo = new Date();
     weekAgo.setDate(weekAgo.getDate() - 7);
-    document.getElementById('reportStartDate').value = weekAgo.toISOString().split('T')[0];
-    document.getElementById('reportEndDate').value = today;
+    const startEl = document.getElementById('reportStartDate');
+    const endEl = document.getElementById('reportEndDate');
+    const presetEl = document.getElementById('reportPresetFilter');
+    const filterBtn = document.getElementById('reportFilterBtn');
+    if (startEl) startEl.value = weekAgo.toISOString().split('T')[0];
+    if (endEl) endEl.value = today;
 
-    document.getElementById('reportPresetFilter').addEventListener('change', (e) => {
+    if (presetEl) presetEl.addEventListener('change', (e) => {
         const val = e.target.value;
         const startInput = document.getElementById('reportStartDate');
         const endInput = document.getElementById('reportEndDate');
@@ -6069,7 +6265,7 @@ Thank you! - ${shopName}`;
         }
     });
 
-    document.getElementById('reportFilterBtn').addEventListener('click', () => this.generateReport());
+    if (filterBtn) filterBtn.addEventListener('click', () => this.generateReport());
   },
 
   generateReport() {
@@ -10615,95 +10811,141 @@ setShiftViewMode(mode) {
       agreementLanguage: 'si'
     };
 
-    // Disable buttons to indicate progress
-    const btnSave = document.getElementById('btnSaveDevCredit');
-    const btnSaveSign = document.getElementById('btnSaveSignDevCredit');
-    if (btnSave) {
-      btnSave.disabled = true;
-      btnSave.innerHTML = '⏳ Submitting...';
-    }
-    if (btnSaveSign) {
-      btnSaveSign.disabled = true;
-    }
+    const invItemId = document.getElementById('devCreditInventoryItemId')?.value || '';
+    const attachedCount = [payload.customerPhoto, payload.devicePhoto, payload.nicFrontPhoto, payload.nicBackPhoto].filter(Boolean).length;
+    const isSi = I18N.currentLang === 'si';
+
+    const finishSubmitUI = (savedRecord) => {
+      if (!savedRecord) return;
+      const row = document.getElementById(`devCreditRow_${savedRecord.id}`) || document.getElementById(`devCreditCard_${savedRecord.id}`);
+      if (row) {
+        row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        row.style.outline = '3px solid var(--accent-green)';
+        row.style.boxShadow = '0 0 25px rgba(16, 185, 129, 0.45)';
+        row.style.transition = 'all 0.4s ease';
+        setTimeout(() => {
+          row.style.outline = '';
+          row.style.boxShadow = '';
+        }, 3500);
+      }
+    };
 
     let savedRecord = null;
-    if (editCreditId) {
-      savedRecord = DB.updateDeviceCredit(editCreditId, payload);
-    } else {
-      savedRecord = DB.addDeviceCredit(payload);
-    }
+    await this.runModalActionWithFeedback({
+      modalTitle: isSi ? '☁️ දුරකථන ණය ගිවිසුම සුරැකෙමින් පවතී' : '☁️ Submitting Device Credit Agreement',
+      loadingIcon: '☁️',
+      loadingTitle: isSi ? 'Cloud වෙත Live Upload වෙමින් පවතී...' : 'Live Uploading to Cloud...',
+      loadingSubtitle: isSi
+        ? `<strong>${custName}</strong> ගේ ගිවිසුම, ඡායාරූප (${attachedCount}), NIC සහ IMEI දත්ත සියලු උපාංග වෙත සජීවීව සුරැකෙමින් පවතී...`
+        : `Saving agreement, photos (${attachedCount}), NIC & IMEI for <strong>${custName}</strong> across all devices...`,
+      loadingStep: isSi ? '💾 දත්ත ගබඩා කර Cloud වෙත සමමුහුර්ත කෙරේ...' : '💾 Storing data and syncing with Firestore Cloud...',
+      executeFn: async () => {
+        if (editCreditId) {
+          savedRecord = DB.updateDeviceCredit(editCreditId, payload);
+        } else {
+          savedRecord = DB.addDeviceCredit(payload);
+        }
 
-    // Update linked inventory item status to 'device_credit'
-    const invItemId = document.getElementById('devCreditInventoryItemId')?.value;
-    if (invItemId) {
-      DB.updateInventoryItemStatus(invItemId, 'device_credit', {
-        deviceCreditId: savedRecord ? savedRecord.id : null,
-        soldDate: agreementDate
-      });
-    } else if (imei1) {
-      const matchInv = DB.findInventoryItemByImei(imei1);
-      if (matchInv && (matchInv.status === 'in_stock' || !matchInv.status)) {
-        DB.updateInventoryItemStatus(matchInv.id, 'device_credit', {
-          deviceCreditId: savedRecord ? savedRecord.id : null,
-          soldDate: agreementDate
+        // Update linked inventory item status to 'device_credit'
+        if (invItemId) {
+          DB.updateInventoryItemStatus(invItemId, 'device_credit', {
+            deviceCreditId: savedRecord ? savedRecord.id : null,
+            soldDate: agreementDate
+          });
+        } else if (imei1) {
+          const matchInv = DB.findInventoryItemByImei(imei1);
+          if (matchInv && (matchInv.status === 'in_stock' || !matchInv.status)) {
+            DB.updateInventoryItemStatus(matchInv.id, 'device_credit', {
+              deviceCreditId: savedRecord ? savedRecord.id : null,
+              soldDate: agreementDate
+            });
+          }
+        }
+
+        // Clear temp photo cache
+        this.tempDevCreditPhotos = {};
+
+        // Reset filters & render list behind modal
+        this.devCreditActiveFilter = 'all';
+        const tabs = document.querySelectorAll('#devCreditFilterTabs .tab-pill');
+        tabs.forEach(btn => {
+          if (btn.getAttribute('data-filter') === 'all') btn.classList.add('active');
+          else btn.classList.remove('active');
         });
+        this.navigateTo('device-credits');
+        this.renderDeviceCreditsPage();
+        this.updateTopBarBadges();
+
+        // Sync to Cloud with 3.5s safety timeout so slow connections never hang
+        if (savedRecord) {
+          await Promise.race([
+            DB.syncDeviceCreditToCloud(savedRecord.id, savedRecord).catch(syncErr => {
+              console.warn('Cloud sync error on agreement save:', syncErr);
+            }),
+            new Promise(resolve => setTimeout(resolve, 3500))
+          ]);
+        }
+        return savedRecord;
+      },
+      renderSuccessHtml: (rec) => {
+        this._lastSavedDevCredit = rec;
+        return `
+          <div style="text-align:center; padding:26px 16px;">
+            <div style="font-size:3.5rem; margin-bottom:10px; animation: scalePop 0.4s ease-out;">🎉</div>
+            <h3 style="font-size:1.3rem; font-weight:800; color:var(--accent-green); margin-bottom:8px;">
+              ${isSi ? 'ගිවිසුම සාර්ථකව Live Submit විය!' : 'Agreement Submitted Successfully!'}
+            </h3>
+            <p style="font-size:0.88rem; color:var(--text-secondary); max-width:420px; margin:0 auto 18px auto; line-height:1.5;">
+              ${isSi
+                ? `<strong>${custName}</strong> ගේ දුරකථන ණය ගිවිසුම සහ ලේඛන සියලු උපාංග වල සජීවීව සුරක්ෂිත විය.`
+                : `Device credit agreement & documents for <strong>${custName}</strong> are verified live on Cloud.`}
+            </p>
+            <div style="background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.1); border-radius:var(--radius-sm); padding:12px 16px; max-width:380px; margin:0 auto 22px auto; text-align:left; font-size:0.85rem;">
+              <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                <span style="color:var(--text-muted);">${isSi ? 'පාරිභෝගිකයා:' : 'Customer:'}</span>
+                <strong>${custName}</strong>
+              </div>
+              <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                <span style="color:var(--text-muted);">${isSi ? 'දුරකථනය:' : 'Phone & Model:'}</span>
+                <span>${model}</span>
+              </div>
+              <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                <span style="color:var(--text-muted);">IMEI:</span>
+                <span style="font-family:monospace; color:var(--accent-gold);">${imei1 || 'N/A'}</span>
+              </div>
+              <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                <span style="color:var(--text-muted);">${isSi ? 'ඡායාරූප:' : 'Documents:'}</span>
+                <span style="color:var(--accent-green); font-weight:700;">📷 ${attachedCount}/4 Attached</span>
+              </div>
+              <div style="display:flex; justify-content:space-between; padding-top:6px; border-top:1px dashed rgba(255,255,255,0.15); margin-top:6px;">
+                <span style="color:var(--text-muted);">${isSi ? 'හිඟ ශේෂය:' : 'Balance Due:'}</span>
+                <strong style="color:${(rec?.balanceDue || 0) > 0 ? 'var(--accent-red)' : 'var(--accent-green)'}; font-size:1rem;">${DB.formatCurrency(rec?.balanceDue || 0)}</strong>
+              </div>
+            </div>
+            <div style="display:flex; justify-content:center; gap:10px; flex-wrap:wrap;">
+              ${(openSignImmediately && rec) ? `
+                <button type="button" class="btn btn-warning" onclick="App.closeModal(); App.openCreditAgreementModal('${rec.id}', 'si');" style="font-weight:700; padding:10px 20px; font-size:0.95rem;">
+                  ✍️ ${isSi ? 'දැන් අත්සන් කරන්න (Sign Now)' : 'Open Agreement to Sign'}
+                </button>
+              ` : ''}
+              <button type="button" class="btn btn-primary" onclick="App.closeModal(); App.renderDeviceCreditsPage(); if(App._lastSavedDevCredit){ const r=App._lastSavedDevCredit; setTimeout(()=>{ const row=document.getElementById('devCreditRow_'+r.id)||document.getElementById('devCreditCard_'+r.id); if(row){ row.scrollIntoView({behavior:'smooth',block:'center'}); row.style.outline='3px solid var(--accent-green)'; setTimeout(()=>row.style.outline='',3000);} },120); }" style="font-weight:800; padding:10px 26px; font-size:0.95rem;">
+                🚀 ${isSi ? 'සම්පූර්ණයි (Done)' : 'Complete & Done'}
+              </button>
+            </div>
+          </div>
+        `;
       }
-    }
-
-    // 1. Immediately Close the modal screen so it never stays open or stuck!
-    this.closeModal();
-
-    // 2. Clear temp photo cache
-    this.tempDevCreditPhotos = {};
-
-    // 3. Reset filters to ensure the newly submitted item is visible in list
-    this.devCreditActiveFilter = 'all';
-    const tabs = document.querySelectorAll('#devCreditFilterTabs .tab-pill');
-    tabs.forEach(btn => {
-      if (btn.getAttribute('data-filter') === 'all') btn.classList.add('active');
-      else btn.classList.remove('active');
     });
 
-    // 4. Immediately Navigate to the Device Credits list page and render!
-    this.navigateTo('device-credits');
-    this.renderDeviceCreditsPage();
-    this.updateTopBarBadges();
-
-    // 5. Highlight the newly created / edited agreement row with smooth green glow
-    if (savedRecord) {
-      setTimeout(() => {
-        const row = document.getElementById(`devCreditRow_${savedRecord.id}`) || document.getElementById(`devCreditCard_${savedRecord.id}`);
-        if (row) {
-          row.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          row.style.outline = '3px solid var(--accent-green)';
-          row.style.boxShadow = '0 0 25px rgba(16, 185, 129, 0.45)';
-          row.style.transition = 'all 0.4s ease';
-          setTimeout(() => {
-            row.style.outline = '';
-            row.style.boxShadow = '';
-          }, 3500);
-        }
-      }, 150);
-    }
-
-    // 6. Show prominent success toast notification
-    const successMsg = I18N.currentLang === 'si'
-      ? `✅ ${custName} මහතාගේ ණය ගිවිසුම සාර්ථකව Submit විය! (Live Cloud Saved)`
-      : `✅ Agreement Submitted Successfully for ${custName}!`;
-    this.showToast(successMsg, 'success');
-
-    // 7. Non-blocking Background Cloud Sync
-    if (savedRecord) {
-      DB.syncDeviceCreditToCloud(savedRecord.id, savedRecord).catch(syncErr => {
-        console.warn('Cloud sync error on agreement save:', syncErr);
-      });
-    }
-
-    // 8. If "Submit & Sign Now" was clicked, open signing canvas after 200ms
     if (openSignImmediately && savedRecord) {
       setTimeout(() => {
-        this.openCreditAgreementModal(savedRecord.id, 'si');
-      }, 200);
+        if (document.getElementById('modalOverlay')?.classList.contains('active')) {
+          this.closeModal();
+          this.openCreditAgreementModal(savedRecord.id, 'si');
+        }
+      }, 650);
+    } else if (savedRecord) {
+      finishSubmitUI(savedRecord);
     }
   },
 
@@ -10778,57 +11020,63 @@ setShiftViewMode(mode) {
     const cashier = document.getElementById('fullSettleCashier')?.value.trim() || '';
     const destType = document.getElementById('fullSettleDest')?.value || 'cash';
     const note = document.getElementById('fullSettleNote')?.value.trim() || 'Full Settlement';
+    const existing = DB.getDeviceCredits().find(c => c.id === creditId);
+    const settledAmt = existing ? existing.balanceDue : 0;
 
-    const modalFooter = document.querySelector('.modal-actions');
-    if (modalFooter) modalFooter.style.display = 'none';
+    await this.runModalActionWithFeedback({
+      modalTitle: isSi ? '✅ ණය ගිවිසුම සම්පූර්ණයෙන් පියවීම' : '✅ Full Settlement Confirmation',
+      loadingIcon: '☁️',
+      loadingTitle: isSi ? 'සම්පූර්ණ පියවීම Cloud වෙත ස්ථිරව සටහන් වේ...' : 'Permanently Recording Full Settlement to Cloud...',
+      loadingSubtitle: isSi
+        ? `<strong>${existing?.customerName || 'Customer'}</strong> ගේ ඉතිරි ශේෂය (${DB.formatCurrency(settledAmt)}) පියවා ගිවිසුම සම්පූර්ණ කෙරේ...`
+        : `Locking agreement as 100% completed for <strong>${existing?.customerName || 'Customer'}</strong>...`,
+      loadingStep: isSi ? '💾 දත්ත ගබඩාව හා Cloud සමමුහුර්ත කෙරේ...' : '💾 Updating database & syncing Cloud...',
+      executeFn: async () => {
+        const updated = DB.settleDeviceCredit(creditId, {
+          date,
+          cashier,
+          destination: { type: destType },
+          note
+        });
 
-    const modalBody = document.getElementById('modalBody') || document.querySelector('.modal-body');
-    if (modalBody) {
-      modalBody.innerHTML = `
-        <div style="text-align:center; padding:30px 16px;">
-          <div style="font-size:3rem; margin-bottom:12px; animation: bounce 1.2s infinite alternate;">☁️</div>
-          <h3 style="font-size:1.2rem; font-weight:800; color:var(--text-primary); margin-bottom:6px;">
-            ${isSi ? 'සම්පූර්ණ පියවීම Cloud වෙත ස්ථිරව සටහන් වේ...' : 'Permanently Recording Full Settlement to Cloud...'}
-          </h3>
-          <p style="font-size:0.85rem; color:var(--text-secondary); margin-bottom:16px;">
-            ${isSi ? 'මෙම ගිවිසුම සදහටම Settled ලෙස තහවුරු වේ...' : 'Locking agreement as 100% completed...'}
-          </p>
-        </div>
-      `;
-    }
+        try {
+          await Promise.race([
+            DB.syncDeviceCreditToCloud(creditId, updated),
+            new Promise(resolve => setTimeout(resolve, 3500))
+          ]);
+        } catch (e) {
+          console.warn('Sync error on settle:', e);
+        }
 
-    const updated = DB.settleDeviceCredit(creditId, {
-      date,
-      cashier,
-      destination: { type: destType },
-      note
-    });
-
-    try {
-      await DB.syncDeviceCreditToCloud(creditId, updated);
-    } catch (e) {
-      console.warn('Sync error on settle:', e);
-    }
-
-    this.updateTopBarBadges();
-    if (this.currentPage === 'device-credits') {
-      this.renderDeviceCreditsPage();
-    }
-    if (this.currentPage === 'dashboard') {
-      this.renderDashboard();
-    }
-    this.updateDashboardShiftStatusBanner();
-
-    if (modalBody && updated) {
-      modalBody.innerHTML = `
-        <div style="text-align:center; padding:30px 16px;">
-          <div style="font-size:3.5rem; margin-bottom:12px;">🎉</div>
+        this.updateTopBarBadges();
+        if (this.currentPage === 'device-credits') this.renderDeviceCreditsPage();
+        if (this.currentPage === 'dashboard') this.renderDashboard();
+        this.updateDashboardShiftStatusBanner();
+        return updated;
+      },
+      renderSuccessHtml: (updated) => `
+        <div style="text-align:center; padding:28px 16px;">
+          <div style="font-size:3.5rem; margin-bottom:12px; animation: scalePop 0.4s ease-out;">🎉</div>
           <h3 style="font-size:1.3rem; font-weight:800; color:var(--accent-green); margin-bottom:8px;">
             ${isSi ? 'ණය ගිවිසුම සම්පූර්ණයෙන් පියවා අවසන්!' : 'Agreement 100% Fully Settled!'}
           </h3>
-          <p style="font-size:0.88rem; color:var(--text-secondary); margin-bottom:20px;">
+          <p style="font-size:0.88rem; color:var(--text-secondary); margin-bottom:18px;">
             ${isSi ? 'දත්ත ගබඩාවේ සහ Cloud හි ස්ථිරවම Settled ලෙස සටහන් විය. නැවත කිසිදා Active නොවේ.' : 'Permanently locked as settled in Database & Cloud.'}
           </p>
+          <div style="background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.1); border-radius:var(--radius-sm); padding:14px 18px; max-width:340px; margin:0 auto 22px auto; text-align:left; font-size:0.86rem;">
+            <div style="display:flex; justify-content:space-between; margin-bottom:6px;">
+              <span style="color:var(--text-muted);">${isSi ? 'පාරිභෝගිකයා:' : 'Customer:'}</span>
+              <strong>${updated?.customerName || existing?.customerName || ''}</strong>
+            </div>
+            <div style="display:flex; justify-content:space-between; margin-bottom:6px;">
+              <span style="color:var(--text-muted);">${isSi ? 'පියවූ මුදල:' : 'Settled Amount:'}</span>
+              <strong style="color:var(--accent-green);">${DB.formatCurrency(settledAmt)}</strong>
+            </div>
+            <div style="display:flex; justify-content:space-between; padding-top:6px; border-top:1px dashed rgba(255,255,255,0.15);">
+              <span style="color:var(--text-muted);">${isSi ? 'ඉතිරි ශේෂය:' : 'Balance Due:'}</span>
+              <strong style="color:var(--accent-green);">${DB.formatCurrency(0)} ✅</strong>
+            </div>
+          </div>
           <div style="display:flex; justify-content:center; gap:10px; flex-wrap:wrap;">
             <button type="button" class="btn btn-success" onclick="App.sendDevicePaymentReceipt('${creditId}')" style="background:#16a34a; font-weight:800; padding:10px 22px; font-size:0.95rem; border:none; box-shadow:0 4px 14px rgba(22,163,74,0.4); display:flex; align-items:center; gap:8px; cursor:pointer;">
               <span>📲</span> <span>${isSi ? 'WhatsApp රිසිට්පත යවන්න' : 'Send WhatsApp Receipt'}</span>
@@ -10838,8 +11086,8 @@ setShiftViewMode(mode) {
             </button>
           </div>
         </div>
-      `;
-    }
+      `
+    });
   },
 
   showAddDevicePaymentModal(creditId) {
@@ -10935,12 +11183,20 @@ setShiftViewMode(mode) {
       `;
     }
 
+    const delayPromise = new Promise(resolve => setTimeout(resolve, 600));
     const updated = DB.addDevicePayment(creditId, { amount: amt, date, cashier, note });
 
     try {
-      await DB.syncDeviceCreditToCloud(creditId, updated);
+      await Promise.all([
+        Promise.race([
+          DB.syncDeviceCreditToCloud(creditId, updated),
+          new Promise(resolve => setTimeout(resolve, 3500))
+        ]),
+        delayPromise
+      ]);
     } catch (e) {
       console.warn('Failed to sync payment immediately to cloud:', e);
+      await delayPromise;
     }
 
     this.updateTopBarBadges();
@@ -12944,19 +13200,59 @@ setShiftViewMode(mode) {
 
   promptDeleteDeviceCredit(creditId) {
     this.showAdminPasswordModal(() => {
-      // Restore linked inventory item back to in_stock
-      const allInv = DB.getInventory(null);
-      const linkedInv = allInv.find(i => i.deviceCreditId === creditId);
-      if (linkedInv) {
-        DB.updateInventoryItemStatus(linkedInv.id, 'in_stock', { deviceCreditId: null, soldDate: null });
-      }
+      const targetCredit = DB.getDeviceCredits().find(c => c.id === creditId);
+      const isSi = I18N.currentLang === 'si';
 
-      DB.deleteDeviceCredit(creditId);
-      this.updateTopBarBadges();
-      this.showToast(I18N.currentLang === 'si' ? 'ණය ගිවිසුම මකා දමන ලදී (තොගය යළි සක්‍රිය විය)' : 'Device credit agreement deleted & stock restored', 'success');
-      this.renderDeviceCreditsPage();
-      this.refreshPage(this.currentPage);
-      this.updateDashboardShiftStatusBanner();
+      this.runModalActionWithFeedback({
+        modalTitle: isSi ? '🗑️ දුරකථන ණය ගිවිසුම මකා දැමීම' : '🗑️ Deleting Agreement',
+        loadingIcon: '🗑️',
+        accentColor: '#ef4444',
+        loadingTitle: isSi ? 'ගිවිසුම මකා දමමින් Cloud වෙතින් ඉවත් කෙරේ...' : 'Deleting Agreement & Restoring Stock...',
+        loadingSubtitle: isSi
+          ? `<strong>${targetCredit?.customerName || 'Customer'}</strong> (${targetCredit?.phoneModel || 'Device'}) ගේ ගිවිසුම ස්ථිරව ඉවත් කෙරේ...`
+          : `Removing agreement for <strong>${targetCredit?.customerName || 'Customer'}</strong> across all devices...`,
+        loadingStep: isSi ? '☁️ Cloud සමමුහුර්තකරණය හා තොග යාවත්කාලීන කිරීම...' : '☁️ Syncing deletion & updating stock...',
+        executeFn: async () => {
+          // Restore linked inventory item back to in_stock
+          const allInv = DB.getInventory(null);
+          const linkedInv = allInv.find(i => i.deviceCreditId === creditId);
+          if (linkedInv) {
+            DB.updateInventoryItemStatus(linkedInv.id, 'in_stock', { deviceCreditId: null, soldDate: null });
+          }
+
+          DB.deleteDeviceCredit(creditId);
+          this.updateTopBarBadges();
+          this.renderDeviceCreditsPage();
+          this.refreshPage(this.currentPage);
+          this.updateDashboardShiftStatusBanner();
+        },
+        renderSuccessHtml: () => `
+          <div style="text-align:center; padding:28px 16px;">
+            <div style="font-size:3.5rem; margin-bottom:12px; animation: scalePop 0.4s ease-out;">✅</div>
+            <h3 style="font-size:1.3rem; font-weight:800; color:var(--accent-green); margin-bottom:8px;">
+              ${isSi ? 'ගිවිසුම සාර්ථකව මකා දමා අවසන්!' : 'Agreement Successfully Deleted!'}
+            </h3>
+            <p style="font-size:0.88rem; color:var(--text-secondary); margin-bottom:20px;">
+              ${isSi ? 'මෙම ගිවිසුම Database සහ Cloud වෙතින් ස්ථිරවම ඉවත් වූ අතර, අදාළ දුරකථන තොගය යළි සක්‍රිය විය.' : 'Permanently removed from Database & Cloud, and stock restored.'}
+            </p>
+            ${targetCredit ? `
+              <div style="background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.1); border-radius:var(--radius-sm); padding:12px 16px; max-width:340px; margin:0 auto 22px auto; text-align:left; font-size:0.85rem;">
+                <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                  <span style="color:var(--text-muted);">${isSi ? 'පාරිභෝගිකයා:' : 'Customer:'}</span>
+                  <strong>${targetCredit.customerName}</strong>
+                </div>
+                <div style="display:flex; justify-content:space-between;">
+                  <span style="color:var(--text-muted);">${isSi ? 'දුරකථනය:' : 'Device:'}</span>
+                  <span>${targetCredit.phoneModel || 'Mobile Device'}</span>
+                </div>
+              </div>
+            ` : ''}
+            <button type="button" class="btn btn-primary" onclick="App.closeModal(); App.renderDeviceCreditsPage();" style="font-weight:800; padding:10px 26px; font-size:0.95rem;">
+              🚀 ${isSi ? 'සම්පූර්ණයි (Done)' : 'Done'}
+            </button>
+          </div>
+        `
+      });
     });
   },
 

@@ -319,8 +319,71 @@ const DB = {
 
   // ---- Firebase Sync System ----
   
+  async _fetchShopsViaRest() {
+    try {
+      if (typeof firebaseConfig === 'undefined' || !firebaseConfig.projectId || !firebaseConfig.apiKey) return [];
+      const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents/payment_tracker_shops?pageSize=100&key=${firebaseConfig.apiKey}`;
+      const res = await fetch(url);
+      if (!res.ok) return [];
+      const json = await res.json();
+      if (!Array.isArray(json.documents)) return [];
+
+      const parseVal = (v) => {
+        if (!v || typeof v !== 'object') return undefined;
+        if ('stringValue' in v) return v.stringValue;
+        if ('booleanValue' in v) return v.booleanValue;
+        if ('integerValue' in v) return Number(v.integerValue);
+        if ('doubleValue' in v) return Number(v.doubleValue);
+        if ('nullValue' in v) return null;
+        if ('arrayValue' in v) return (v.arrayValue.values || []).map(parseVal).filter(x => x !== undefined);
+        if ('mapValue' in v) {
+          const out = {};
+          const fields = v.mapValue.fields || {};
+          Object.keys(fields).forEach(k => { out[k] = parseVal(fields[k]); });
+          return out;
+        }
+        return undefined;
+      };
+
+      const shops = json.documents.map(doc => {
+        const out = { id: doc.name.split('/').pop() };
+        const fields = doc.fields || {};
+        Object.keys(fields).forEach(k => {
+          const parsed = parseVal(fields[k]);
+          if (parsed !== undefined) out[k] = parsed;
+        });
+        return out;
+      }).filter(s => s && s.id && s.name);
+
+      if (shops.length > 0) {
+        shops.sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
+        this._dualSave(this.SHOPS_KEY, shops);
+        this.setCloudStatus(true);
+        if (window.App && typeof window.App.resolvePendingBranchShop === 'function') {
+          window.App.resolvePendingBranchShop();
+        }
+        if (window.App && window.App.refreshShopSelector) window.App.refreshShopSelector();
+        if (window.App && window.App.refreshPage) window.App.refreshPage(window.App.currentPage);
+      }
+      return shops;
+    } catch (e) {
+      console.warn('REST shops fallback failed:', e);
+      return [];
+    }
+  },
+
   async _setupFirebaseSync() {
-    if (!window.FS) return;
+    // Schedule an automatic HTTPS REST fallback if Firestore WebChannel hasn't delivered shops within 1.8s (fixes blocked/slow PCs)
+    setTimeout(() => {
+      if (this.getShops(true).length === 0) {
+        this._fetchShopsViaRest();
+      }
+    }, 1800);
+
+    if (!window.FS) {
+      await this._fetchShopsViaRest();
+      return;
+    }
 
     try {
       // 1. Immediately setup real-time cloud listeners
@@ -347,6 +410,7 @@ const DB = {
       }, 1200);
     } catch (e) {
       console.error('Firebase sync setup failed:', e);
+      this._fetchShopsViaRest();
     }
   },
 
@@ -795,9 +859,10 @@ const DB = {
 
   // ---- Shop CRUD ----
   getShops(includeDeleted = false) {
-    const shops = JSON.parse(localStorage.getItem(this.SHOPS_KEY) || '[]');
-    if (includeDeleted) return shops;
-    return shops.filter(s => !s.deleted);
+    const shops = this._getStorage(this.SHOPS_KEY, []);
+    const arr = Array.isArray(shops) ? shops : [];
+    if (includeDeleted) return arr;
+    return arr.filter(s => s && !s.deleted);
   },
 
   saveShops(shops) {
@@ -843,14 +908,14 @@ const DB = {
   getShopPassword(shopId) {
     const s = this.getShop(shopId);
     if (!s) return '1234567';
-    return (s.cashierPassword || '1234567').trim();
+    return String(s.cashierPassword || '1234567').trim() || '1234567';
   },
 
   setShopCashierPassword(shopId, password) {
     const shops = this.getShops(true);
     const s = shops.find(sh => sh.id === shopId);
     if (!s) return false;
-    s.cashierPassword = (password || '').trim() || '1234567';
+    s.cashierPassword = String(password || '').trim() || '1234567';
     this.saveShops(shops);
     this._syncToFirebase('payment_tracker_shops', shopId, s);
     return true;
@@ -860,7 +925,7 @@ const DB = {
     const s = this.getShop(shopId);
     if (!s) return [];
     if (Array.isArray(s.cashiers) && s.cashiers.length > 0) {
-      return s.cashiers.filter(Boolean);
+      return s.cashiers.map(c => String(c || '').trim()).filter(Boolean);
     }
     return [];
   },
@@ -920,7 +985,12 @@ const DB = {
   },
 
   getActiveShopId() {
-    let id = localStorage.getItem(this.ACTIVE_SHOP_KEY);
+    let id = '';
+    try {
+      id = (this._cache && this._cache[this.ACTIVE_SHOP_KEY]) || localStorage.getItem(this.ACTIVE_SHOP_KEY) || '';
+    } catch (e) {
+      id = (this._cache && this._cache[this.ACTIVE_SHOP_KEY]) || '';
+    }
     const shops = this.getShops(false);
     if (shops.length > 0) {
       if (!id || !shops.some(s => s.id === id)) {
@@ -932,12 +1002,15 @@ const DB = {
   },
 
   setActiveShop(id) {
+    if (!this._cache) this._cache = {};
     if (id) {
-      localStorage.setItem(this.ACTIVE_SHOP_KEY, id);
-      IDB.save(this.ACTIVE_SHOP_KEY, id).catch(() => {});
+      this._cache[this.ACTIVE_SHOP_KEY] = id;
+      try { localStorage.setItem(this.ACTIVE_SHOP_KEY, id); } catch (e) {}
+      if (window.IDB && typeof IDB.save === 'function') IDB.save(this.ACTIVE_SHOP_KEY, id).catch(() => {});
     } else {
-      localStorage.removeItem(this.ACTIVE_SHOP_KEY);
-      IDB.remove(this.ACTIVE_SHOP_KEY).catch(() => {});
+      delete this._cache[this.ACTIVE_SHOP_KEY];
+      try { localStorage.removeItem(this.ACTIVE_SHOP_KEY); } catch (e) {}
+      if (window.IDB && typeof IDB.remove === 'function') IDB.remove(this.ACTIVE_SHOP_KEY).catch(() => {});
     }
   },
 
@@ -1006,7 +1079,8 @@ const DB = {
 
   // ---- Updates CRUD ----
   getUpdates(includeDeleted = false) {
-    const allUpdates = JSON.parse(localStorage.getItem(this.UPDATES_KEY) || '[]');
+    const raw = this._getStorage(this.UPDATES_KEY, []);
+    const allUpdates = Array.isArray(raw) ? raw : [];
     if (includeDeleted) return allUpdates;
     
     // Filter out updates from deleted shops
@@ -1154,7 +1228,7 @@ const DB = {
 
   _migrateLegacyUpdates() {
     try {
-      const raw = JSON.parse(localStorage.getItem(this.UPDATES_KEY) || '[]');
+      const raw = this._getStorage(this.UPDATES_KEY, []);
       if (!Array.isArray(raw) || raw.length === 0) return;
 
       let modified = false;
@@ -2621,20 +2695,22 @@ const DB = {
   // ---- Auto Backup System ----
 
   autoBackup() {
-    const lastBackup = localStorage.getItem(this.BACKUP_KEY);
-    const now = new Date();
-    const today = this.getTodayDate();
+    try {
+      const lastBackup = localStorage.getItem(this.BACKUP_KEY);
+      const now = new Date();
+      const today = this.getTodayDate();
 
-    // Silent backup snapshot timestamp - do NOT auto-download files to user browser on every submit
-    if (!lastBackup || !lastBackup.startsWith(today)) {
-      localStorage.setItem(this.BACKUP_KEY, now.toISOString());
-      console.log('ℹ️ Daily snapshot recorded silently in database (no download popup)');
-    }
+      // Silent backup snapshot timestamp - do NOT auto-download files to user browser on every submit
+      if (!lastBackup || !lastBackup.startsWith(today)) {
+        localStorage.setItem(this.BACKUP_KEY, now.toISOString());
+        console.log('ℹ️ Daily snapshot recorded silently in database (no download popup)');
+      }
+    } catch (e) {}
   },
 
   forceBackup() {
     this._downloadBackup();
-    localStorage.setItem(this.BACKUP_KEY, new Date().toISOString());
+    try { localStorage.setItem(this.BACKUP_KEY, new Date().toISOString()); } catch (e) {}
   },
 
   _downloadBackup() {
@@ -2660,18 +2736,18 @@ const DB = {
     try {
       if (typeof localStorage === 'undefined') return;
       const today = this.getTodayDate ? this.getTodayDate() : new Date().toISOString().split('T')[0];
+
+      // Always purge old oversized spt_snapshot_* entries from localStorage so 5MB quota stays free for login sessions & core data
+      Object.keys(localStorage).filter(k => k.startsWith('spt_snapshot_')).forEach(k => {
+        try { localStorage.removeItem(k); } catch (e) {}
+      });
+
       const lastSnapshotDate = localStorage.getItem('spt_last_snapshot_date');
-      if (lastSnapshotDate !== today) {
+      if (lastSnapshotDate !== today && window.IDB && typeof IDB.save === 'function') {
         const payload = this.exportData();
-        localStorage.setItem(`spt_snapshot_${today}`, payload);
+        IDB.save(`spt_snapshot_${today}`, payload).catch(() => {});
         localStorage.setItem('spt_last_snapshot_date', today);
-        // Retain latest 3 daily safety snapshots to optimize storage
-        const snapshotKeys = Object.keys(localStorage).filter(k => k.startsWith('spt_snapshot_')).sort();
-        while (snapshotKeys.length > 3) {
-          const oldKey = snapshotKeys.shift();
-          localStorage.removeItem(oldKey);
-        }
-        console.log(`🛡️ Daily safety snapshot created for ${today}`);
+        console.log(`🛡️ Daily safety snapshot saved to IndexedDB for ${today}`);
       }
     } catch (e) {
       console.warn('Safety snapshot warning:', e);
@@ -2679,7 +2755,7 @@ const DB = {
   },
 
   getLastBackupTime() {
-    return localStorage.getItem(this.BACKUP_KEY);
+    try { return localStorage.getItem(this.BACKUP_KEY); } catch (e) { return null; }
   },
 
   // ---- Reports ----
