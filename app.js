@@ -25,7 +25,7 @@ const App = {
   currentDenoms: null,
   lastReloadDenominations: null,
 
-  // V65.0 Permanent Settlement & Tombstone Deletion Engine
+  // V66.0 Crystal-Clear Customer Photo Durability & 1-Tap Capture Engine
   branchCashierLocked: false,
   lockedBranchId: null,
   pendingBranchSlug: null,
@@ -9598,16 +9598,48 @@ setShiftViewMode(mode) {
       const totalPaid = (c.totalPrice - c.balanceDue);
       const paidPct = c.totalPrice > 0 ? Math.min(100, Math.round((totalPaid / c.totalPrice) * 100)) : 100;
 
+      // Helper to check valid image base64 or URL
+      const isValidImg = (str) => typeof str === 'string' && str.length > 50 && (str.startsWith('data:image') || str.startsWith('http') || str.startsWith('blob:'));
+      const hasCustomerPhoto = isValidImg(c.customerPhoto);
+
       // Attached Docs Count
       let docsCount = 0;
-      if (c.customerPhoto) docsCount++;
-      if (c.devicePhoto) docsCount++;
-      if (c.nicFrontPhoto) docsCount++;
-      if (c.nicBackPhoto) docsCount++;
+      if (hasCustomerPhoto) docsCount++;
+      if (isValidImg(c.devicePhoto)) docsCount++;
+      if (isValidImg(c.nicFrontPhoto)) docsCount++;
+      if (isValidImg(c.nicBackPhoto)) docsCount++;
 
-      const avatarHtml = c.customerPhoto
-        ? `<img src="${c.customerPhoto}" alt="${c.customerName}" style="width:48px; height:48px; border-radius:50%; object-fit:cover; border:2px solid var(--accent-gold); cursor:pointer;" onclick="App.openImageZoomModal('${c.customerPhoto}', '${c.customerName}')">`
-        : `<div style="width:48px; height:48px; border-radius:50%; background:rgba(245,158,11,0.15); border:2px solid rgba(245,158,11,0.4); display:flex; align-items:center; justify-content:center; font-weight:800; color:var(--accent-gold); font-size:1.1rem;">${(c.customerName || 'C').charAt(0).toUpperCase()}</div>`;
+      const avatarHtml = hasCustomerPhoto
+        ? `
+          <div style="position:relative; width:48px; height:48px; flex-shrink:0;">
+            <img src="${c.customerPhoto}" alt="${c.customerName}" 
+                 style="width:48px; height:48px; border-radius:50%; object-fit:cover; border:2.5px solid var(--accent-gold); cursor:pointer; box-shadow:0 3px 10px rgba(0,0,0,0.35); display:block;" 
+                 onclick="App.openImageZoomModal('${c.customerPhoto}', '${c.customerName}')"
+                 onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
+            <div style="display:none; width:48px; height:48px; border-radius:50%; background:rgba(245,158,11,0.15); border:2.5px solid rgba(245,158,11,0.4); align-items:center; justify-content:center; font-weight:800; color:var(--accent-gold); font-size:1.1rem; cursor:pointer;"
+                 onclick="App.triggerQuickCustomerPhotoUpload('${c.id}')" title="Click to upload customer photo">
+              ${(c.customerName || 'C').charAt(0).toUpperCase()}
+            </div>
+            <button type="button" onclick="event.stopPropagation(); App.triggerQuickCustomerPhotoUpload('${c.id}')" 
+                    title="${I18N.currentLang === 'si' ? 'පාරිභෝගික ඡායාරූපය වෙනස් කරන්න' : 'Change Customer Photo'}" 
+                    style="position:absolute; bottom:-3px; right:-3px; width:20px; height:20px; border-radius:50%; background:#10b981; color:#fff; border:1.5px solid #1a1c23; display:flex; align-items:center; justify-content:center; font-size:10px; cursor:pointer; box-shadow:0 2px 4px rgba(0,0,0,0.5);">
+              📷
+            </button>
+          </div>
+        `
+        : `
+          <div style="position:relative; width:48px; height:48px; flex-shrink:0; cursor:pointer;" 
+               onclick="App.triggerQuickCustomerPhotoUpload('${c.id}')" 
+               title="${I18N.currentLang === 'si' ? '📷 පාරිභෝගික ඡායාරූපය (Face Photo) එක් කිරීමට ක්ලික් කරන්න' : '📷 Click to add Customer Profile Photo'}">
+            <div style="width:48px; height:48px; border-radius:50%; background:linear-gradient(135deg, rgba(245,158,11,0.18) 0%, rgba(99,102,241,0.18) 100%); border:2px dashed rgba(245,158,11,0.6); display:flex; flex-direction:column; align-items:center; justify-content:center; font-weight:800; color:var(--accent-gold); transition:all 0.2s ease;">
+              <span style="font-size:1.05rem; line-height:1;">${(c.customerName || 'C').charAt(0).toUpperCase()}</span>
+              <span style="font-size:0.55rem; color:#10b981; font-weight:700; margin-top:1px;">+ Photo</span>
+            </div>
+            <span style="position:absolute; bottom:-2px; right:-2px; width:18px; height:18px; border-radius:50%; background:#f59e0b; color:#000; border:1.5px solid #1a1c23; display:flex; align-items:center; justify-content:center; font-size:9px; font-weight:900;">
+              📷
+            </span>
+          </div>
+        `;
 
       cardsHtml += `
         <div class="${cardClass}" style="margin-bottom:14px;">
@@ -9785,7 +9817,7 @@ setShiftViewMode(mode) {
     listEl.innerHTML = rowsHtml;
   },
 
-  showAddDeviceCreditModal(editCreditId = null) {
+  async showAddDeviceCreditModal(editCreditId = null) {
     const shops = DB.getShops(false);
     const activeShopId = DB.getActiveShopId();
     if (shops.length === 0) {
@@ -9796,13 +9828,23 @@ setShiftViewMode(mode) {
     let existing = null;
     if (editCreditId) {
       existing = DB.getDeviceCredits().find(c => c.id === editCreditId);
+      if (DB.getFullDeviceCredit) {
+        try {
+          const full = await DB.getFullDeviceCredit(editCreditId);
+          if (full) existing = full;
+        } catch (e) {
+          console.warn('Could not load full credit from IDB', e);
+        }
+      }
     }
 
+    const isValidImg = (str) => typeof str === 'string' && str.length > 50 && (str.startsWith('data:image') || str.startsWith('http') || str.startsWith('blob:'));
+
     this.tempDevCreditPhotos = {
-      customerPhoto: existing?.customerPhoto || '',
-      devicePhoto: existing?.devicePhoto || '',
-      nicFrontPhoto: existing?.nicFrontPhoto || '',
-      nicBackPhoto: existing?.nicBackPhoto || ''
+      customerPhoto: isValidImg(existing?.customerPhoto) ? existing.customerPhoto : '',
+      devicePhoto: isValidImg(existing?.devicePhoto) ? existing.devicePhoto : '',
+      nicFrontPhoto: isValidImg(existing?.nicFrontPhoto) ? existing.nicFrontPhoto : '',
+      nicBackPhoto: isValidImg(existing?.nicBackPhoto) ? existing.nicBackPhoto : ''
     };
 
     this.pendingPhotoUploads = {
@@ -10346,6 +10388,63 @@ setShiftViewMode(mode) {
       badge.textContent = '';
     }
     this.updateDevCreditSubmitButtons();
+  },
+
+  triggerQuickCustomerPhotoUpload(creditId, photoKey = 'customerPhoto') {
+    const credit = DB.getDeviceCredits().find(c => c.id === creditId);
+    if (!credit) return;
+
+    let fileInput = document.getElementById('quickCustPhotoFileInput');
+    if (!fileInput) {
+      fileInput = document.createElement('input');
+      fileInput.id = 'quickCustPhotoFileInput';
+      fileInput.type = 'file';
+      fileInput.accept = 'image/*';
+      fileInput.style.display = 'none';
+      document.body.appendChild(fileInput);
+    }
+
+    if (photoKey === 'customerPhoto') {
+      fileInput.setAttribute('capture', 'user');
+    } else {
+      fileInput.setAttribute('capture', 'environment');
+    }
+
+    fileInput.onchange = async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+
+      const isSi = I18N.currentLang === 'si';
+      const label = photoKey === 'customerPhoto' ? (isSi ? 'පාරිභෝගික ඡායාරූපය' : 'Customer Face Photo') :
+                    photoKey === 'devicePhoto' ? (isSi ? 'දුරකථන ඡායාරූපය' : 'Phone Photo') :
+                    photoKey === 'nicFrontPhoto' ? (isSi ? 'හැඳුනුම්පත් ඉදිරිපස' : 'NIC Front') : (isSi ? 'හැඳුනුම්පත් පිටුපස' : 'NIC Back');
+
+      this.showToast('📷 ' + (isSi ? `${label} සකසමින් පවතී...` : `Compressing ${label}...`), 'info');
+
+      try {
+        const res = await this.compressImageFile(file, 600, 600, 0.55);
+        if (!res || !res.dataUrl) throw new Error('Compression failed');
+
+        await DB.updateDeviceCreditPhoto(creditId, photoKey, res.dataUrl);
+
+        this.showToast(`✅ ${label} ` + (isSi ? 'සාර්ථකව Live යාවත්කාලීන විය!' : 'successfully updated live!'), 'success');
+        if (this.currentPage === 'device-credits') this.renderDeviceCreditsPage();
+        if (this.currentPage === 'dashboard') this.renderDashboard();
+
+        // If details modal is open, refresh it with the new photo
+        const detailsModal = document.getElementById('appModal');
+        if (detailsModal && detailsModal.classList.contains('active')) {
+          this.showDeviceCreditDetailsModal(creditId);
+        }
+      } catch (err) {
+        console.error('Quick photo upload error:', err);
+        this.showToast('❌ ' + (isSi ? 'ඡායාරූපය සුරැකීමට නොහැකි විය' : 'Failed to save photo'), 'error');
+      } finally {
+        fileInput.value = '';
+      }
+    };
+
+    fileInput.click();
   },
 
   
@@ -11585,9 +11684,18 @@ setShiftViewMode(mode) {
     }
   },
 
-  showDeviceCreditDetailsModal(creditId) {
-    const credit = DB.getDeviceCredits().find(c => c.id === creditId);
+  async showDeviceCreditDetailsModal(creditId) {
+    let credit = DB.getDeviceCredits().find(c => c.id === creditId);
     if (!credit) return;
+
+    if (DB.getFullDeviceCredit) {
+      try {
+        const full = await DB.getFullDeviceCredit(creditId);
+        if (full) credit = full;
+      } catch (e) {
+        console.warn('Could not load full credit from IDB', e);
+      }
+    }
 
     const shops = DB.getShops(true);
     const foundShop = shops.find(s => s.id === credit.shopId);
@@ -11613,22 +11721,37 @@ setShiftViewMode(mode) {
         `).join('')
       : `<tr><td colspan="6" style="text-align:center; padding:12px; color:var(--text-muted); font-size:0.8rem;">No installment payments recorded yet.</td></tr>`;
 
-    const renderDocThumbnail = (src, label) => {
-      if (!src) {
+    const isValidImg = (str) => typeof str === 'string' && str.length > 50 && (str.startsWith('data:image') || str.startsWith('http') || str.startsWith('blob:'));
+
+    const renderDocThumbnail = (src, label, photoKey) => {
+      const hasValid = isValidImg(src);
+      if (!hasValid) {
         return `
-          <div style="border:1px dashed rgba(255,255,255,0.2); border-radius:6px; padding:12px 6px; text-align:center; color:var(--text-muted); font-size:0.75rem;">
-            <div>📁</div>
-            <div style="margin-top:4px;">No ${label}</div>
+          <div style="border:1.5px dashed rgba(245,158,11,0.45); border-radius:8px; padding:10px 4px; text-align:center; color:var(--text-muted); font-size:0.75rem; background:rgba(245,158,11,0.03); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; min-height:105px;">
+            <div style="font-size:1.4rem;">📷</div>
+            <div style="font-weight:700; color:var(--text-secondary); line-height:1.1;">${label}</div>
+            <button type="button" class="btn btn-xs btn-primary" onclick="App.triggerQuickCustomerPhotoUpload('${credit.id}', '${photoKey}')" style="margin-top:4px; font-size:0.7rem; padding:3px 8px; font-weight:700; background:#f59e0b; color:#000; border-radius:4px; cursor:pointer;">
+              + Add Photo
+            </button>
           </div>
         `;
       }
       return `
-        <div style="border:1px solid rgba(255,255,255,0.15); border-radius:6px; overflow:hidden; background:var(--bg-glass); cursor:pointer; text-align:center;" onclick="App.openImageZoomModal('${src}', '${label} - ${credit.customerName}')">
-          <img src="${src}" style="width:100%; height:90px; object-fit:cover;">
-          <div style="font-size:0.72rem; font-weight:700; padding:3px 4px; color:var(--accent-gold);">${label} 🔍</div>
+        <div style="border:1.5px solid rgba(255,255,255,0.18); border-radius:8px; overflow:hidden; background:var(--bg-glass); text-align:center; position:relative; box-shadow:0 3px 8px rgba(0,0,0,0.35);">
+          <div style="cursor:pointer;" onclick="App.openImageZoomModal('${src}', '${label} - ${credit.customerName}')">
+            <img src="${src}" style="width:100%; height:95px; object-fit:cover; display:block;">
+            <div style="font-size:0.72rem; font-weight:700; padding:4px; color:var(--accent-gold); background:rgba(0,0,0,0.45);">${label} 🔍</div>
+          </div>
+          <button type="button" class="btn btn-xs" onclick="App.triggerQuickCustomerPhotoUpload('${credit.id}', '${photoKey}')" 
+                  title="${I18N.currentLang === 'si' ? 'ඡායාරූපය වෙනස් කරන්න' : 'Change Photo'}"
+                  style="position:absolute; top:4px; right:4px; background:rgba(16,185,129,0.92); color:#fff; border:none; border-radius:4px; padding:2px 6px; font-size:0.68rem; font-weight:700; cursor:pointer; box-shadow:0 2px 4px rgba(0,0,0,0.5);">
+            📷 Change
+          </button>
         </div>
       `;
     };
+
+    const hasCustPhoto = isValidImg(credit.customerPhoto);
 
     const bodyHtml = `
       <div style="display:flex; flex-direction:column; gap:16px;">
@@ -11636,17 +11759,32 @@ setShiftViewMode(mode) {
         <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:12px; background:var(--bg-glass-card); padding:16px; border-radius:var(--radius-sm); border:1px solid var(--border-glass);">
           <div>
             <div style="font-size:0.75rem; text-transform:uppercase; color:var(--text-muted); font-weight:700;">Customer Details</div>
-            <div style="font-size:1.15rem; font-weight:800; color:var(--text-primary); margin-top:2px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-              <span>${credit.customerName}</span>
-              <span class="branch-pill-badge">
-                <span>🏪</span> <span>${branchName}</span>
-              </span>
+            <div style="display:flex; align-items:center; gap:12px; margin-top:6px;">
+              ${hasCustPhoto ? `
+                <div style="position:relative; width:48px; height:48px; flex-shrink:0;">
+                  <img src="${credit.customerPhoto}" style="width:48px; height:48px; border-radius:50%; object-fit:cover; border:2px solid var(--accent-gold); cursor:pointer; display:block;" onclick="App.openImageZoomModal('${credit.customerPhoto}', '${credit.customerName}')">
+                  <button type="button" onclick="event.stopPropagation(); App.triggerQuickCustomerPhotoUpload('${credit.id}', 'customerPhoto')" style="position:absolute; bottom:-2px; right:-2px; width:18px; height:18px; border-radius:50%; background:#10b981; color:#fff; border:1px solid #1a1c23; display:flex; align-items:center; justify-content:center; font-size:9px; cursor:pointer;" title="Change Photo">📷</button>
+                </div>
+              ` : `
+                <div style="width:48px; height:48px; border-radius:50%; background:rgba(245,158,11,0.15); border:2px dashed rgba(245,158,11,0.5); display:flex; flex-direction:column; align-items:center; justify-content:center; font-weight:800; color:var(--accent-gold); cursor:pointer; flex-shrink:0;" onclick="App.triggerQuickCustomerPhotoUpload('${credit.id}', 'customerPhoto')" title="Click to upload customer face photo">
+                  <span style="font-size:1.05rem; line-height:1;">${(credit.customerName || 'C').charAt(0).toUpperCase()}</span>
+                  <span style="font-size:0.5rem; color:#10b981; font-weight:700;">+ Photo</span>
+                </div>
+              `}
+              <div style="min-width:0; flex:1;">
+                <div style="font-size:1.15rem; font-weight:800; color:var(--text-primary); display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <span>${credit.customerName}</span>
+                  <span class="branch-pill-badge">
+                    <span>🏪</span> <span>${branchName}</span>
+                  </span>
+                </div>
+                <div style="font-size:0.85rem; color:var(--text-secondary); margin-top:2px;">
+                  📞 <a href="tel:${credit.primaryPhone}" style="color:var(--text-primary); font-weight:700;">${credit.primaryPhone}</a>
+                  ${credit.secondaryPhone ? ` / ☎️ ${credit.secondaryPhone}` : ''}
+                </div>
+              </div>
             </div>
-            <div style="font-size:0.85rem; color:var(--text-secondary); margin-top:4px;">
-              📞 <a href="tel:${credit.primaryPhone}" style="color:var(--text-primary); font-weight:700;">${credit.primaryPhone}</a>
-              ${credit.secondaryPhone ? ` / ☎️ ${credit.secondaryPhone}` : ''}
-            </div>
-            <div style="font-size:0.82rem; color:var(--text-secondary); margin-top:2px;">
+            <div style="font-size:0.82rem; color:var(--text-secondary); margin-top:6px;">
               🪪 NIC: <strong>${credit.nicNumber || 'N/A'}</strong>
             </div>
             ${credit.address ? `<div style="font-size:0.8rem; color:var(--text-muted); margin-top:2px;">📍 ${credit.address}</div>` : ''}
@@ -11691,10 +11829,10 @@ setShiftViewMode(mode) {
             🖼️ Verification Documents & Photos (Click to Zoom)
           </div>
           <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:10px;">
-            ${renderDocThumbnail(credit.customerPhoto, 'Customer Photo')}
-            ${renderDocThumbnail(credit.devicePhoto, 'Phone & Box')}
-            ${renderDocThumbnail(credit.nicFrontPhoto, 'NIC Front')}
-            ${renderDocThumbnail(credit.nicBackPhoto, 'NIC Back')}
+            ${renderDocThumbnail(credit.customerPhoto, 'Customer Photo', 'customerPhoto')}
+            ${renderDocThumbnail(credit.devicePhoto, 'Phone & Box', 'devicePhoto')}
+            ${renderDocThumbnail(credit.nicFrontPhoto, 'NIC Front', 'nicFrontPhoto')}
+            ${renderDocThumbnail(credit.nicBackPhoto, 'NIC Back', 'nicBackPhoto')}
           </div>
         </div>
 

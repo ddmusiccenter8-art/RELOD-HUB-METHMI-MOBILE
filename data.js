@@ -219,6 +219,19 @@ const DB = {
                 merged.status = (merged.status === 'paid' || item.status === 'paid' || existing.status === 'paid') ? 'paid' : 'settled';
                 merged.balanceDue = 0;
               }
+
+              // Always preserve valid image data if one record has it and the other doesn't or has placeholder
+              const isValidImg = (str) => typeof str === 'string' && str.length > 50 && (str.startsWith('data:image') || str.startsWith('http') || str.startsWith('blob:'));
+              ['customerPhoto', 'devicePhoto', 'nicFrontPhoto', 'nicBackPhoto', 'signature', 'receiptPhoto'].forEach(prop => {
+                if (isValidImg(existing[prop]) && !isValidImg(item[prop])) {
+                  merged[prop] = existing[prop];
+                } else if (isValidImg(item[prop])) {
+                  merged[prop] = item[prop];
+                } else if (merged[prop] === '[stored_in_idb]' || !isValidImg(merged[prop])) {
+                  merged[prop] = '';
+                }
+              });
+
               itemMap.set(item.id, merged);
             }
           });
@@ -562,13 +575,17 @@ const DB = {
               base.balanceDue = calcBalance;
             }
 
-            if ((!base.customerPhoto || base.customerPhoto === '[stored_in_idb]') && local.customerPhoto && local.customerPhoto !== '[stored_in_idb]') {
-              base.customerPhoto = local.customerPhoto;
-            }
-            if ((!base.signature || base.signature === '') && local.signature) {
-              base.signature = local.signature;
-              base.signedAt = local.signedAt;
-            }
+            // CRITICAL: Always preserve real photos & signatures from whichever has valid data
+            const isValidImg = (str) => typeof str === 'string' && str.length > 50 && (str.startsWith('data:image') || str.startsWith('http') || str.startsWith('blob:'));
+            ['customerPhoto', 'devicePhoto', 'nicFrontPhoto', 'nicBackPhoto', 'signature'].forEach(prop => {
+              if (isValidImg(local[prop]) && !isValidImg(incoming[prop])) {
+                base[prop] = local[prop];
+              } else if (isValidImg(incoming[prop])) {
+                base[prop] = incoming[prop];
+              } else if (base[prop] === '[stored_in_idb]' || !isValidImg(base[prop])) {
+                base[prop] = '';
+              }
+            });
 
             devMap.set(incoming.id, base);
           }
@@ -740,17 +757,18 @@ const DB = {
       localStorage.setItem(key, json);
     } catch (e) {
       // Quota exceeded: strip large base64 strings so metadata always fits in 5MB
-      console.warn('localStorage quota exceeded for ' + key + '. Storing lightweight version...');
+      console.warn('localStorage quota exceeded for ' + key + '. Storing lightweight version in localStorage (IDB & Cache retain full data)...');
       try {
         if (Array.isArray(data)) {
           const lightweight = data.map(item => {
             if (!item || typeof item !== 'object') return item;
             const copy = { ...item };
-            if (copy.customerPhoto && copy.customerPhoto.length > 500) copy.customerPhoto = '[stored_in_idb]';
-            if (copy.phoneBoxPhoto && copy.phoneBoxPhoto.length > 500) copy.phoneBoxPhoto = '[stored_in_idb]';
-            if (copy.nicFrontPhoto && copy.nicFrontPhoto.length > 500) copy.nicFrontPhoto = '[stored_in_idb]';
-            if (copy.nicBackPhoto && copy.nicBackPhoto.length > 500) copy.nicBackPhoto = '[stored_in_idb]';
-            if (copy.receiptPhoto && copy.receiptPhoto.length > 500) copy.receiptPhoto = '[stored_in_idb]';
+            if (copy.customerPhoto && copy.customerPhoto.length > 500) copy.customerPhoto = '';
+            if (copy.devicePhoto && copy.devicePhoto.length > 500) copy.devicePhoto = '';
+            if (copy.phoneBoxPhoto && copy.phoneBoxPhoto.length > 500) copy.phoneBoxPhoto = '';
+            if (copy.nicFrontPhoto && copy.nicFrontPhoto.length > 500) copy.nicFrontPhoto = '';
+            if (copy.nicBackPhoto && copy.nicBackPhoto.length > 500) copy.nicBackPhoto = '';
+            if (copy.receiptPhoto && copy.receiptPhoto.length > 500) copy.receiptPhoto = '';
             return copy;
           });
           localStorage.setItem(key, JSON.stringify(lightweight));
@@ -2864,12 +2882,48 @@ const DB = {
   saveDeviceCredits(credits) {
     const clean = Array.isArray(credits) ? credits.filter(c => c && !c.deleted && !this._isIdDeleted('device_credit', c.id)) : [];
     this._dualSave(this.DEVICE_CREDITS_KEY, clean);
+
+    // Also persist individual valid photos to dedicated IDB keys for permanent recovery
+    if (window.IDB && typeof IDB.save === 'function') {
+      const isValidImg = (str) => typeof str === 'string' && str.length > 50 && (str.startsWith('data:image') || str.startsWith('http') || str.startsWith('blob:'));
+      clean.forEach(c => {
+        if (c && c.id) {
+          if (isValidImg(c.customerPhoto)) IDB.save('photo_' + c.id + '_customerPhoto', c.customerPhoto).catch(() => {});
+          if (isValidImg(c.devicePhoto)) IDB.save('photo_' + c.id + '_devicePhoto', c.devicePhoto).catch(() => {});
+          if (isValidImg(c.nicFrontPhoto)) IDB.save('photo_' + c.id + '_nicFrontPhoto', c.nicFrontPhoto).catch(() => {});
+          if (isValidImg(c.nicBackPhoto)) IDB.save('photo_' + c.id + '_nicBackPhoto', c.nicBackPhoto).catch(() => {});
+        }
+      });
+    }
+  },
+
+  async updateDeviceCreditPhoto(id, photoKey, dataUrl) {
+    if (!id || !photoKey || !dataUrl) return false;
+    const credits = this.getDeviceCredits();
+    const idx = credits.findIndex(c => c.id === id);
+    if (idx === -1) return false;
+
+    credits[idx][photoKey] = dataUrl;
+    credits[idx].updatedAt = new Date().toISOString();
+
+    // 1. Save locally with dual save (Memory cache + IDB full + safe LS)
+    this.saveDeviceCredits(credits);
+
+    // 2. Also save to dedicated IDB photo key for unshakeable durability
+    if (window.IDB && typeof IDB.save === 'function') {
+      IDB.save('photo_' + id + '_' + photoKey, dataUrl).catch(() => {});
+    }
+
+    // 3. Immediately sync to Firebase Cloud so all devices get the photo live!
+    await this.syncDeviceCreditToCloud(id, credits[idx]);
+    return true;
   },
 
   async getFullDeviceCredit(id) {
     const list = this.getDeviceCredits();
     let record = list.find(c => c.id === id);
-    if (record && record.customerPhoto && record.customerPhoto !== '[stored_in_idb]') {
+    const isValidImg = (str) => typeof str === 'string' && str.length > 50 && (str.startsWith('data:image') || str.startsWith('http') || str.startsWith('blob:'));
+    if (record && isValidImg(record.customerPhoto)) {
       return record;
     }
     const idbCredits = await IDB.load(this.DEVICE_CREDITS_KEY);
@@ -2880,6 +2934,17 @@ const DB = {
         this._cache[this.DEVICE_CREDITS_KEY] = idbCredits;
         return full;
       }
+    }
+    // Check dedicated photo stores
+    if (record && window.IDB && typeof IDB.load === 'function') {
+      const custP = await IDB.load('photo_' + id + '_customerPhoto');
+      if (isValidImg(custP)) record.customerPhoto = custP;
+      const devP = await IDB.load('photo_' + id + '_devicePhoto');
+      if (isValidImg(devP)) record.devicePhoto = devP;
+      const nicF = await IDB.load('photo_' + id + '_nicFrontPhoto');
+      if (isValidImg(nicF)) record.nicFrontPhoto = nicF;
+      const nicB = await IDB.load('photo_' + id + '_nicBackPhoto');
+      if (isValidImg(nicB)) record.nicBackPhoto = nicB;
     }
     return record;
   },
@@ -2940,10 +3005,17 @@ const DB = {
     }
     if (!creditRecord || !window.FS) return false;
     const docId = id.startsWith('devcred_') ? id : ('devcred_' + id);
-    return await this._syncToFirebase('payment_tracker_updates', docId, {
-      ...creditRecord,
-      docType: 'device_credit'
+
+    // Deep sanitize and omit placeholder '[stored_in_idb]' so cloud is never corrupted
+    const cleanRecord = JSON.parse(JSON.stringify(creditRecord));
+    cleanRecord.docType = 'device_credit';
+    ['customerPhoto', 'devicePhoto', 'nicFrontPhoto', 'nicBackPhoto', 'signature', 'receiptPhoto'].forEach(p => {
+      if (cleanRecord[p] === '[stored_in_idb]' || (typeof cleanRecord[p] === 'string' && cleanRecord[p].includes('[stored_in_idb]'))) {
+        delete cleanRecord[p];
+      }
     });
+
+    return await this._syncToFirebase('payment_tracker_updates', docId, cleanRecord);
   },
 
   async syncAllLocalDeviceCreditsToCloud() {
@@ -2955,10 +3027,13 @@ const DB = {
     for (const credit of local) {
       try {
         const docId = credit.id.startsWith('devcred_') ? credit.id : ('devcred_' + credit.id);
-        await window.FS.collection('payment_tracker_updates').doc(docId).set({
-          ...credit,
-          docType: 'device_credit'
-        }, { merge: true });
+        const clean = { ...credit, docType: 'device_credit' };
+        ['customerPhoto', 'devicePhoto', 'nicFrontPhoto', 'nicBackPhoto', 'signature', 'receiptPhoto'].forEach(p => {
+          if (clean[p] === '[stored_in_idb]' || (typeof clean[p] === 'string' && clean[p].includes('[stored_in_idb]'))) {
+            delete clean[p];
+          }
+        });
+        await window.FS.collection('payment_tracker_updates').doc(docId).set(clean, { merge: true });
         uploaded++;
       } catch (e) {
         console.warn('Failed to push credit to cloud:', credit.id, e);
@@ -3002,8 +3077,17 @@ const DB = {
       status,
       updatedAt: new Date().toISOString()
     };
+
+    // Ensure valid photos & signatures are NEVER wiped out by empty edit payloads
+    const isValidImg = (str) => typeof str === 'string' && str.length > 50 && (str.startsWith('data:image') || str.startsWith('http') || str.startsWith('blob:'));
+    ['customerPhoto', 'devicePhoto', 'nicFrontPhoto', 'nicBackPhoto', 'signature', 'receiptPhoto'].forEach(p => {
+      if (!isValidImg(creditData[p]) && isValidImg(existing[p])) {
+        credits[idx][p] = existing[p];
+      }
+    });
+
     this.saveDeviceCredits(credits);
-    this._syncToFirebase('payment_tracker_updates', 'devcred_' + id, { ...credits[idx], docType: 'device_credit' });
+    this.syncDeviceCreditToCloud(id, credits[idx]);
     return credits[idx];
   },
 
