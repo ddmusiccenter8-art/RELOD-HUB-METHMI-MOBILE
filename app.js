@@ -25,12 +25,13 @@ const App = {
   currentDenoms: null,
   lastReloadDenominations: null,
 
-  // V67.0 Professional Cloud Loading-to-Finish UX & Bulletproof PC Login
+  // V68.0 Strict Cashier Isolation: Zero Super Admin Login or PIN Exposure on Branch Terminals
   branchCashierLocked: false,
   lockedBranchId: null,
   pendingBranchSlug: null,
   currentBranchCashierName: null,
   isBranchSessionAuthenticated: false,
+  _isSuperAdminTestingBranch: false,
 
   isBranchCashier() {
     return !!(this.branchCashierLocked && (this.lockedBranchId || this.pendingBranchSlug));
@@ -108,14 +109,14 @@ const App = {
   },
 
   checkVersionUpdate() {
-    const CURRENT_VERSION = '67.0';
+    const CURRENT_VERSION = '68.0';
     try {
       const lastVersion = this.safeLsGet('spt_app_version');
       if (lastVersion !== CURRENT_VERSION) {
         this.safeLsSet('spt_app_version', CURRENT_VERSION);
         if (lastVersion && 'caches' in window) {
           caches.keys().then(keys => {
-            return Promise.all(keys.filter(k => k !== 'shop-tracker-v67.0').map(k => caches.delete(k)));
+            return Promise.all(keys.filter(k => k !== 'shop-tracker-v68.0').map(k => caches.delete(k)));
           });
         }
       }
@@ -135,7 +136,7 @@ const App = {
           await reg.unregister();
         }
       }
-      this.safeLsSet('spt_app_version', '67.0');
+      this.safeLsSet('spt_app_version', '68.0');
     } catch (e) {
       console.warn('Cache clear error:', e);
     }
@@ -423,9 +424,6 @@ const App = {
             <button type="button" class="btn btn-sm btn-ghost" onclick="App.retryBranchCloudSync()" style="border: 1px solid rgba(255,255,255,0.18); color: #cbd5e1; font-size: 0.8rem; padding: 6px 14px;">
               🔄 ${isSi ? 'නැවත උත්සාහ කරන්න (Retry Sync)' : 'Retry Cloud Sync'}
             </button>
-            <button type="button" class="btn btn-sm btn-ghost" onclick="App.promptUnlockSuperAdmin()" style="border: 1px solid rgba(255,255,255,0.1); color: #64748b; font-size: 0.78rem;">
-              👑 Super Admin
-            </button>
           </div>
         </div>
       `;
@@ -513,11 +511,17 @@ const App = {
           </button>
         </form>
 
-        <div style="margin-top: 18px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.08); text-align: center;">
-          <button type="button" onclick="App.promptUnlockSuperAdmin()" style="background: none; border: none; color: #64748b; font-size: 0.76rem; cursor: pointer; text-decoration: underline;">
-            👑 ${isSi ? 'Super Admin PIN එකෙන් Unlock කරන්න' : 'Unlock Super Admin (PIN: 1234)'}
-          </button>
-        </div>
+        ${this._isSuperAdminTestingBranch ? `
+          <div style="margin-top: 18px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,0.08); text-align: center;">
+            <button type="button" onclick="App.exitBranchTestPreview()" style="background: none; border: none; color: #94a3b8; font-size: 0.78rem; cursor: pointer; text-decoration: underline;">
+              ← ${isSi ? 'Test Preview එකෙන් ඉවත් වන්න' : 'Exit Test Preview'}
+            </button>
+          </div>
+        ` : `
+          <div style="margin-top: 16px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.06); text-align: center; font-size: 0.72rem; color: #64748b;">
+            🔒 ${isSi ? 'මෙම Terminal එක මෙම ශාඛාවට පමණක් සීමා වේ' : 'Branch Cashier Terminal Only'}
+          </div>
+        `}
       </div>
     `;
 
@@ -609,7 +613,7 @@ const App = {
       const enteredPass = passInp ? passInp.value.trim() : '';
       const actualPass = String(DB.getShopPassword(shopId) || '1234567').trim();
 
-      if (enteredPass !== actualPass && enteredPass !== '1234') { // master PIN 1234 also works
+      if (enteredPass !== actualPass) {
         if (errorBox) {
           errorBox.style.display = 'block';
           errorBox.innerHTML = `❌ ${isSi ? 'මුරපදය (Password) වැරදියි! කරුණාකර නිවැරදි මුරපදය ඇතුළත් කරන්න.' : 'Incorrect password! Please enter the valid branch password.'}`;
@@ -715,6 +719,7 @@ const App = {
   lockToBranchCashier(shopId) {
     const shop = DB.getShop(shopId);
     if (!shop) return;
+    this._isSuperAdminTestingBranch = true;
     this.branchCashierLocked = true;
     this.lockedBranchId = shop.id;
     this.safeLsSet('spt_branch_cashier_lock', shop.id);
@@ -728,9 +733,30 @@ const App = {
     this.renderBranchLoginOverlay();
   },
 
+  exitBranchTestPreview() {
+    if (!this._isSuperAdminTestingBranch) return;
+    this._isSuperAdminTestingBranch = false;
+    this.clearBranchLock();
+    const overlay = document.getElementById('branchCashierLoginOverlay');
+    if (overlay) overlay.style.display = 'none';
+    const mainShop = DB.getMainShop();
+    if (mainShop) DB.setActiveShop(mainShop.id);
+    this.refreshShopSelector();
+    this.updateActiveShopHeaderBadges();
+    this.updateTopBarBadges();
+    this.updateAdminSecurityUI();
+    this.refreshPage(this.currentPage);
+  },
+
   promptUnlockSuperAdmin() {
+    if (this.isBranchCashier() && !this._isSuperAdminTestingBranch) {
+      const isSi = I18N.currentLang === 'si';
+      this.showToast(isSi ? '🔒 Super Admin පිවිසුම Main Shop ප්‍රධාන පරිගණකයට පමණක් සීමා වේ' : '🔒 Super Admin access is restricted to Main Shop only', 'error');
+      return;
+    }
     const isSi = I18N.currentLang === 'si';
     this.showAdminPasswordModal(() => {
+      this._isSuperAdminTestingBranch = false;
       this.clearBranchLock();
       const overlay = document.getElementById('branchCashierLoginOverlay');
       if (overlay) overlay.style.display = 'none';
@@ -742,7 +768,7 @@ const App = {
       this.updateAdminSecurityUI();
       this.refreshPage(this.currentPage);
       this.showToast(isSi ? '👑 Super Admin ප්‍රකාරය සාර්ථකව විවෘත විය!' : '👑 Super Admin mode unlocked successfully!', 'success');
-    }, isSi ? '👑 Super Admin Unlock කරන්න (PIN: 1234)' : '👑 Unlock Super Admin (PIN: 1234)');
+    }, isSi ? '👑 Super Admin Unlock කරන්න' : '👑 Unlock Super Admin');
   },
 
   shareBranchLinkWhatsApp(shopId, linkUrl, shopName) {
@@ -1434,13 +1460,14 @@ const App = {
       if (!pill && container) {
         pill = document.createElement('div');
         pill.id = 'branchCashierLockPill';
-        pill.style.cssText = 'flex:1; display:flex; align-items:center; gap:8px; padding:7px 12px; background:rgba(2,132,199,0.12); border:1px solid rgba(2,132,199,0.35); border-radius:var(--radius-sm); cursor:pointer;';
-        pill.title = 'Cashier Terminal (Click to unlock Super Admin with PIN)';
-        pill.onclick = () => App.promptUnlockSuperAdmin();
+        pill.style.cssText = 'flex:1; display:flex; align-items:center; gap:8px; padding:7px 12px; background:rgba(2,132,199,0.12); border:1px solid rgba(2,132,199,0.35); border-radius:var(--radius-sm); cursor:default;';
         container.insertBefore(pill, sel);
       }
       if (pill) {
         pill.style.display = 'flex';
+        pill.style.cursor = 'default';
+        pill.title = `${branchName} Cashier Terminal`;
+        pill.onclick = null;
         const cashierDisplay = this.currentBranchCashierName ? `👤 ${this.currentBranchCashierName}` : '🔒 Cashier Terminal';
         pill.innerHTML = `
           <span style="font-size:1.15rem;">🏪</span>
@@ -1450,7 +1477,6 @@ const App = {
           </div>
           <div style="display:flex; align-items:center; gap:4px;">
             <button type="button" onclick="event.stopPropagation(); App.logoutBranchCashier();" title="Logout / Switch Cashier" style="background:rgba(239,68,68,0.2); border:1px solid rgba(239,68,68,0.35); color:#fca5a5; border-radius:5px; font-size:0.7rem; padding:3px 7px; cursor:pointer; font-weight:700;">🚪 Logout</button>
-            <span style="font-size:0.82rem; opacity:0.8; padding:2px;" title="Click to unlock Super Admin (PIN: 1234)">🔑</span>
           </div>
         `;
       }
@@ -3766,8 +3792,8 @@ const App = {
         </div>
 
         <div class="form-group">
-          <label class="form-label" style="font-weight:700; color:var(--accent-red);">${isSi ? 'Admin PIN අංකය (1234)' : 'Admin PIN (1234)'}</label>
-          <input type="password" id="changeDateAdminPin" class="form-input" placeholder="1234" autofocus>
+          <label class="form-label" style="font-weight:700; color:var(--accent-red);">${isSi ? 'Admin PIN අංකය' : 'Admin PIN'}</label>
+          <input type="password" id="changeDateAdminPin" class="form-input" placeholder="••••" autofocus>
         </div>
       </div>
     `;
@@ -3779,8 +3805,9 @@ const App = {
         { text: isSi ? 'අවලංගුයි (Cancel)' : 'Cancel', class: 'btn-ghost', onClick: () => this.closeModal() },
         { text: isSi ? '💾 දිනය සුරකින්න (Save Date)' : '💾 Save Date', class: 'btn-primary', onClick: () => {
             const pin = (document.getElementById('changeDateAdminPin')?.value || '').trim();
-            if (pin !== '1234') {
-              this.showToast(isSi ? 'මුරපදය වැරදියි (Incorrect PIN: 1234)' : 'Incorrect PIN (1234)', 'error');
+            const adminPin = DB.getAdminPin ? DB.getAdminPin() : '1234';
+            if (pin !== adminPin) {
+              this.showToast(isSi ? 'මුරපදය වැරදියි (Incorrect Admin PIN)' : 'Incorrect Admin PIN', 'error');
               return;
             }
             const newDate = document.getElementById('newUpdateDateInput')?.value;
@@ -6038,14 +6065,14 @@ Thank you! - ${shopName}`;
       pill.innerHTML = `
         <span style="font-size:0.9rem;">🔒</span>
         <span>Cashier Terminal</span>
-        <span style="font-size:0.68rem; opacity:0.8; margin-left:4px; color:var(--accent-gold);">[Unlock Admin]</span>
       `;
       pill.style.background = 'rgba(2, 132, 199, 0.15)';
       pill.style.color = 'var(--accent-blue)';
       pill.style.borderColor = 'rgba(2, 132, 199, 0.4)';
       pill.style.boxShadow = 'none';
-      pill.title = isSi ? 'Super Admin වෙත මාරු වීමට ඔබන්න (PIN: 1234)' : 'Click to unlock Super Admin (PIN: 1234)';
-      pill.onclick = () => App.promptUnlockSuperAdmin();
+      pill.style.cursor = 'default';
+      pill.title = isSi ? 'ශාඛා කැෂියර් පර්යන්තය (Cashier Terminal)' : 'Branch Cashier Terminal';
+      pill.onclick = null;
       return;
     }
 
@@ -6091,7 +6118,7 @@ Thank you! - ${shopName}`;
     const pinPadHtml = `
       <div style="text-align:center; padding:6px 0;">
         <div style="font-size:0.88rem; color:var(--text-secondary); margin-bottom:14px;">
-          ${isSi ? 'පැරණි දත්ත ආරක්ෂා කර ඇති බැවින් මෙම ක්‍රියාව සඳහා Admin PIN අංකය (1234) ඇතුළත් කරන්න:' : 'Enter 4-Digit Admin PIN (1234) to confirm this protected action:'}
+          ${isSi ? 'පැරණි දත්ත ආරක්ෂා කර ඇති බැවින් මෙම ක්‍රියාව සඳහා Admin PIN අංකය ඇතුළත් කරන්න:' : 'Enter 4-Digit Admin PIN to confirm this protected action:'}
         </div>
 
         <!-- PIN Dots Display -->
