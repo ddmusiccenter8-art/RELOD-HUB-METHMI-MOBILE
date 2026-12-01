@@ -22,7 +22,7 @@
   <link rel="preconnect" href="https://cdn.jsdelivr.net">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Noto+Sans+Sinhala:wght@300;400;500;600;700&display=swap" rel="stylesheet">
   
-  <link rel="stylesheet" href="style.css?v=68.0">
+  <link rel="stylesheet" href="style.css?v=69.0">
 </head>
 <body>
 
@@ -264,6 +264,7 @@
           <div class="overall-type" id="overallType" data-i18n="dash_no_data">NO DATA</div>
           <div style="margin-top:10px; padding-top:10px; border-top:1px solid rgba(0,0,0,0.1);">
             <div style="font-size:0.95rem; color:var(--text-secondary); font-weight:700;"><span data-i18n="total_balance_lbl">Total Balance</span>: <span id="overallTotalCapital" style="color:var(--text-primary); font-size:1.1rem;">Rs.0.00</span></div>
+            <div id="overallNetCapitalSub" style="font-size:0.78rem; color:var(--text-secondary); margin-top:4px; display:none;"></div>
           </div>
           <!-- Independent Track Margins Strip -->
           <div id="dashIndependentMargins" style="margin-top:14px; padding-top:14px; border-top:1px solid rgba(0,0,0,0.08); display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:10px;">
@@ -621,58 +622,98 @@
           <!-- Live Capital Breakdown Grid & Grand Total -->
           <div class="card" style="padding:20px; border-radius:var(--radius-md); background:linear-gradient(135deg, rgba(16,185,129,0.07) 0%, rgba(59,130,246,0.04) 100%); border:2px solid rgba(16,185,129,0.35); box-shadow:0 6px 20px rgba(16,185,129,0.08); margin-bottom:22px;">
             
-            <!-- The 2 Pillars Grid: Section 1+2 (Reload Total) AND Section 3 (Bank Total) -->
-            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:14px; margin-bottom:16px;">
+            <!-- The 3 Pillars Grid: Reload Total + Bank Total + Pending Customer Credits -->
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:14px; margin-bottom:16px;">
               
               <!-- Pillar 1: Total Reload (Section 1 + Section 2) -->
               <div style="background:var(--bg-glass-card); padding:16px; border-radius:var(--radius-sm); border:1.5px solid rgba(59,130,246,0.35); display:flex; flex-direction:column; justify-content:space-between;">
                 <div>
                   <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                    <span style="font-size:0.88rem; font-weight:800; color:var(--accent-blue); text-transform:uppercase;">
-                      🔄 1. Total Reload (Section 1 + 2)
+                    <span style="font-size:0.84rem; font-weight:800; color:var(--accent-blue); text-transform:uppercase;">
+                      🔄 1. Total Reload (Sec 1+2)
                     </span>
-                    <span style="font-size:0.75rem; font-weight:700; padding:2px 8px; border-radius:12px; background:rgba(59,130,246,0.12); color:var(--accent-blue);">රීලෝඩ් මුළු එකතුව</span>
+                    <span style="font-size:0.72rem; font-weight:700; padding:2px 8px; border-radius:12px; background:rgba(59,130,246,0.12); color:var(--accent-blue);">රීලෝඩ් එකතුව</span>
                   </div>
-                  <div style="font-size:0.8rem; color:var(--text-secondary); margin-bottom:8px;">
-                    SIMs: <span id="grandReloadSimsSub" style="font-weight:700; color:var(--accent-blue);">Rs.0.00</span> + Drawer Cash: <span id="grandReloadCashSub" style="font-weight:700; color:var(--accent-gold);">Rs.0.00</span>
+                  <div style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:8px;">
+                    SIMs: <span id="grandReloadSimsSub" style="font-weight:700; color:var(--accent-blue);">Rs.0.00</span> + Drawer/Hub: <span id="grandReloadCashSub" style="font-weight:700; color:var(--accent-gold);">Rs.0.00</span>
                   </div>
                 </div>
-                <div id="liveReloadBreakdownVal" style="font-size:1.5rem; font-weight:900; color:var(--accent-blue);">Rs.0.00</div>
+                <div id="liveReloadBreakdownVal" style="font-size:1.45rem; font-weight:900; color:var(--accent-blue);">Rs.0.00</div>
               </div>
 
               <!-- Pillar 2: Bank Total (Section 3) -->
               <div style="background:var(--bg-glass-card); padding:16px; border-radius:var(--radius-sm); border:1.5px solid rgba(139,92,246,0.35); display:flex; flex-direction:column; justify-content:space-between;">
                 <div>
                   <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                    <span style="font-size:0.88rem; font-weight:800; color:var(--accent-purple); text-transform:uppercase;">
-                      🏦 2. Bank & Payments (Section 3)
+                    <span style="font-size:0.84rem; font-weight:800; color:var(--accent-purple); text-transform:uppercase;">
+                      🏦 2. Bank & Payments (Sec 3)
                     </span>
-                    <span style="font-size:0.75rem; font-weight:700; padding:2px 8px; border-radius:12px; background:rgba(139,92,246,0.12); color:var(--accent-purple);">බැංකු එකතුව</span>
+                    <span style="font-size:0.72rem; font-weight:700; padding:2px 8px; border-radius:12px; background:rgba(139,92,246,0.12); color:var(--accent-purple);">බැංකු එකතුව</span>
                   </div>
-                  <div style="font-size:0.8rem; color:var(--text-secondary); margin-bottom:8px;">
+                  <div style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:8px;">
                     Accounts: <span id="grandBankAcctSub" style="font-weight:700; color:var(--accent-purple);">Rs.0.00</span> + Bank Cash: <span id="grandBankCashSub" style="font-weight:700; color:var(--accent-gold);">Rs.0.00</span>
                   </div>
                 </div>
-                <div id="liveBankBreakdownVal" style="font-size:1.5rem; font-weight:900; color:var(--accent-purple);">Rs.0.00</div>
+                <div id="liveBankBreakdownVal" style="font-size:1.45rem; font-weight:900; color:var(--accent-purple);">Rs.0.00</div>
+              </div>
+
+              <!-- Pillar 3: Pending Customer Credits (+ Receivable) -->
+              <div style="background:var(--bg-glass-card); padding:16px; border-radius:var(--radius-sm); border:1.5px solid rgba(245,158,11,0.4); display:flex; flex-direction:column; justify-content:space-between;">
+                <div>
+                  <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                    <span style="font-size:0.84rem; font-weight:800; color:var(--accent-gold); text-transform:uppercase;">
+                      👤 3. Customer Credits (+)
+                    </span>
+                    <span id="liveCustCreditCountPill" style="font-size:0.72rem; font-weight:700; padding:2px 8px; border-radius:12px; background:rgba(245,158,11,0.15); color:var(--accent-gold);">0 Pending</span>
+                  </div>
+                  <div style="font-size:0.78rem; color:var(--text-secondary); margin-bottom:8px;">
+                    ලැබිය යුතු පාරිභෝගික රීලෝඩ් ණය (Receivable)
+                  </div>
+                </div>
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                  <div id="liveCustCreditsVal" style="font-size:1.45rem; font-weight:900; color:var(--accent-gold);">Rs.0.00</div>
+                  <button type="button" class="btn btn-xs" onclick="App.showQuickAddCreditModal()" style="background:rgba(245,158,11,0.2); border:1px solid rgba(245,158,11,0.45); color:var(--accent-gold); font-weight:700; padding:4px 8px; border-radius:6px; cursor:pointer;">+ Credit</button>
+                </div>
               </div>
 
             </div>
 
-            <!-- Grand Total Main Display with explicit formula -->
+            <!-- Gross Total Capital Main Display (Physical + Customer Credits) -->
             <div style="background:rgba(16,185,129,0.12); border:2px solid rgba(16,185,129,0.45); border-radius:var(--radius-sm); padding:16px 20px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:14px;">
               <div>
-                <div style="font-size:1.15rem; font-weight:900; color:var(--text-primary); display:flex; align-items:center; gap:8px;">
-                  <span>💰 GRAND TOTAL CAPITAL</span>
-                  <span style="font-size:0.85rem; font-weight:700; color:var(--accent-green);">(සම්පූර්ණ මුළු ප්‍රාග්ධනය)</span>
+                <div style="font-size:1.12rem; font-weight:900; color:var(--text-primary); display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <span>💰 GROSS TOTAL CAPITAL & CREDITS</span>
+                  <span style="font-size:0.82rem; font-weight:700; color:var(--accent-green);">(සියලු වත්කම් + Customer Credits එකතුව)</span>
                 </div>
                 <!-- Dynamic formula equation -->
-                <div id="grandFormulaEquation" style="font-size:0.88rem; font-weight:700; color:var(--text-secondary); margin-top:4px;">
-                  [🔄 Total Reload: <span id="formulaReloadVal" style="color:var(--accent-blue); font-weight:800;">Rs.0.00</span>] + [🏦 Bank Total: <span id="formulaBankVal" style="color:var(--accent-purple); font-weight:800;">Rs.0.00</span>]
+                <div id="grandFormulaEquation" style="font-size:0.84rem; font-weight:700; color:var(--text-secondary); margin-top:4px; line-height:1.45;">
+                  [🔄 Reload: <span id="formulaReloadVal" style="color:var(--accent-blue); font-weight:800;">Rs.0.00</span>] + [🏦 Bank: <span id="formulaBankVal" style="color:var(--accent-purple); font-weight:800;">Rs.0.00</span>] + [👤 Credits: <span id="formulaCustCreditVal" style="color:var(--accent-gold); font-weight:800;">Rs.0.00</span>]
+                </div>
+                <div style="font-size:0.78rem; color:var(--text-muted); margin-top:3px;">
+                  Physical Cash & Float Only: <strong id="livePhysicalCapitalSub" style="color:var(--text-primary);">Rs.0.00</strong>
                 </div>
                 <div id="updateOverallDiffBadge" style="margin-top:6px;"></div>
               </div>
               <div style="text-align:right;">
                 <span class="total-value" id="updateTotalCapital" style="font-size:2.1rem; font-weight:900; color:var(--accent-green); text-shadow:0 0 25px rgba(16,185,129,0.25);">Rs.0.00</span>
+              </div>
+            </div>
+
+            <!-- True Net Capital & Pending Rep Credits Bar (Accounts Payable Protection) -->
+            <div style="margin-top:12px; padding:12px 16px; background:rgba(234,88,12,0.08); border:1.5px solid rgba(234,88,12,0.35); border-radius:var(--radius-sm); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+              <div>
+                <div style="font-size:0.88rem; font-weight:800; color:#fb923c; display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                  <span>🤝 (-) රෙෆ්ලට ගෙවීමට ඇති ණය (Rep Credits Due):</span>
+                  <strong id="liveRepCreditsDueVal" style="font-size:1.05rem; color:#f97316;">Rs.0.00</strong>
+                  <span id="liveRepCreditCountPill" style="font-size:0.72rem; background:rgba(234,88,12,0.2); padding:2px 8px; border-radius:10px; color:#fdba74;">0 Pending</span>
+                </div>
+                <div style="font-size:0.76rem; color:var(--text-secondary); margin-top:3px;">
+                  💡 රෙෆ් ණය ගෙවීමට ඇති බැවින් Profit/Loss ගණනය වන්නේ පහත සැබෑ ශුද්ධ ප්‍රාග්ධනය (True Net Capital) මතයි — ණය ගෙවූ විට Loss ලෙස නොපෙන්වයි.
+                </div>
+              </div>
+              <div style="text-align:right; background:rgba(15,23,42,0.55); padding:8px 14px; border-radius:8px; border:1px solid rgba(56,189,248,0.35);">
+                <div style="font-size:0.72rem; text-transform:uppercase; font-weight:800; color:#38bdf8; letter-spacing:0.4px;">💎 TRUE NET CAPITAL (සැබෑ ප්‍රාග්ධනය)</div>
+                <div id="liveTrueNetCapitalVal" style="font-size:1.35rem; font-weight:900; color:#38bdf8;">Rs.0.00</div>
               </div>
             </div>
 
@@ -686,6 +727,9 @@
                 Total Physical Cash: <strong id="liveCashBreakdownVal" style="color:var(--accent-gold); font-size:0.95rem;">Rs.0.00</strong>
               </div>
             </div>
+
+            <!-- Live Pending Customer & Rep Credits Breakdown Panel (Visible right below Section 4 Totals!) -->
+            <div id="liveUpdateCreditsPanel" style="margin-top:14px;"></div>
 
             <!-- Hidden element for backwards compatibility -->
             <div style="display:none;" id="liveSimsBreakdownVal">Rs.0.00</div>
@@ -1261,10 +1305,10 @@
   <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-firestore.js"></script>
   
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <script src="i18n.js?v=68.0"></script>
-  <script src="firebase-init.js?v=68.0"></script>
-  <script src="data.js?v=68.0"></script>
-  <script src="app.js?v=68.0"></script>
+  <script src="i18n.js?v=69.0"></script>
+  <script src="firebase-init.js?v=69.0"></script>
+  <script src="data.js?v=69.0"></script>
+  <script src="app.js?v=69.0"></script>
   
   <!-- Register Service Worker -->
   <script>
@@ -1278,7 +1322,7 @@
       });
 
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('sw.js?v=68.0').then(reg => {
+        navigator.serviceWorker.register('sw.js?v=69.0').then(reg => {
           reg.update();
           reg.addEventListener('updatefound', () => {
             const newWorker = reg.installing;

@@ -25,7 +25,7 @@ const App = {
   currentDenoms: null,
   lastReloadDenominations: null,
 
-  // V68.0 Strict Cashier Isolation: Zero Super Admin Login or PIN Exposure on Branch Terminals
+  // V69.0 True Double-Track Credit Accounting (Receivables, Rep Payables & Net Capital Engine)
   branchCashierLocked: false,
   lockedBranchId: null,
   pendingBranchSlug: null,
@@ -109,14 +109,14 @@ const App = {
   },
 
   checkVersionUpdate() {
-    const CURRENT_VERSION = '68.0';
+    const CURRENT_VERSION = '69.0';
     try {
       const lastVersion = this.safeLsGet('spt_app_version');
       if (lastVersion !== CURRENT_VERSION) {
         this.safeLsSet('spt_app_version', CURRENT_VERSION);
         if (lastVersion && 'caches' in window) {
           caches.keys().then(keys => {
-            return Promise.all(keys.filter(k => k !== 'shop-tracker-v68.0').map(k => caches.delete(k)));
+            return Promise.all(keys.filter(k => k !== 'shop-tracker-v69.0').map(k => caches.delete(k)));
           });
         }
       }
@@ -136,7 +136,7 @@ const App = {
           await reg.unregister();
         }
       }
-      this.safeLsSet('spt_app_version', '68.0');
+      this.safeLsSet('spt_app_version', '69.0');
     } catch (e) {
       console.warn('Cache clear error:', e);
     }
@@ -1630,7 +1630,24 @@ const App = {
     }
 
     const vals = DB.extractValues(lastUpdate);
-    document.getElementById('overallTotalCapital').textContent = DB.formatCurrency(vals.totalCapital);
+    const liveCustCredit = DB.getCreditsStats ? (DB.getCreditsStats(shopId).totalPending || 0) : (vals.customerCreditsPending || 0);
+    const liveRepCredit = DB.getRepCreditsStats ? (DB.getRepCreditsStats(shopId).totalPending || 0) : (vals.repCreditsPending || 0);
+    const liveGrossCapital = vals.totalCapital + liveCustCredit;
+    const liveNetCapital = liveGrossCapital - liveRepCredit;
+
+    document.getElementById('overallTotalCapital').textContent = DB.formatCurrency(liveGrossCapital);
+    const netSubEl = document.getElementById('overallNetCapitalSub');
+    if (netSubEl) {
+      if (liveCustCredit > 0 || liveRepCredit > 0) {
+        netSubEl.style.display = 'block';
+        netSubEl.innerHTML = `Physical: <strong>${DB.formatCurrency(vals.totalCapital)}</strong>`
+          + (liveCustCredit > 0 ? ` | 👤 Cust Credits (+): <strong style="color:var(--accent-gold);">${DB.formatCurrency(liveCustCredit)}</strong>` : '')
+          + (liveRepCredit > 0 ? ` | 🤝 Rep Due (-): <strong style="color:#f97316;">${DB.formatCurrency(liveRepCredit)}</strong>` : '')
+          + ` | 💎 Net Capital: <strong style="color:#38bdf8;">${DB.formatCurrency(liveNetCapital)}</strong>`;
+      } else {
+        netSubEl.style.display = 'none';
+      }
+    }
 
     // 1. Reload Total Card
     document.getElementById('dashReloadTotal').textContent = DB.formatCurrency(vals.reloadTotal);
@@ -1666,7 +1683,7 @@ const App = {
     }
 
     // 4. Grand Total Capital Card
-    document.getElementById('dashCapitalTotal').textContent = DB.formatCurrency(vals.totalCapital);
+    document.getElementById('dashCapitalTotal').textContent = DB.formatCurrency(liveGrossCapital);
     if (comp && !comp.isFirst) {
       const od = comp.overall;
       document.getElementById('dashCapitalDiff').textContent = `${od.type === 'profit' ? '▲' : od.type === 'loss' ? '▼' : '➖'} ${DB.formatCurrency(Math.abs(od.diff))}`;
@@ -1919,7 +1936,19 @@ const App = {
       document.getElementById('overallType').textContent = I18N.currentLang === 'si' ? 'ALL SHOPS (සියලුම සාප්පු වල එකතුව)' : 'ALL SHOPS (All Shops Combined)';
       document.getElementById('overallType').style.color = 'var(--accent-blue)';
       document.getElementById('overallCard').className = `card overall-card ${overallType === 'profit' ? 'profit-card' : overallType === 'loss' ? 'loss-card' : 'neutral-card'}`;
-      document.getElementById('overallTotalCapital').textContent = DB.formatCurrency(stats.totalCapital);
+      document.getElementById('overallTotalCapital').textContent = DB.formatCurrency(stats.grossCapital || stats.totalCapital);
+      const netSubEl = document.getElementById('overallNetCapitalSub');
+      if (netSubEl) {
+        if ((stats.customerCreditsPending || 0) > 0 || (stats.repCreditsPending || 0) > 0) {
+          netSubEl.style.display = 'block';
+          netSubEl.innerHTML = `Physical: <strong>${DB.formatCurrency(stats.totalCapital)}</strong>`
+            + (stats.customerCreditsPending > 0 ? ` | 👤 Cust Credits (+): <strong style="color:var(--accent-gold);">${DB.formatCurrency(stats.customerCreditsPending)}</strong>` : '')
+            + (stats.repCreditsPending > 0 ? ` | 🤝 Rep Due (-): <strong style="color:#f97316;">${DB.formatCurrency(stats.repCreditsPending)}</strong>` : '')
+            + ` | 💎 Net Capital: <strong style="color:#38bdf8;">${DB.formatCurrency(stats.netCapital)}</strong>`;
+        } else {
+          netSubEl.style.display = 'none';
+        }
+      }
 
       // Reload
       document.getElementById('dashReloadTotal').textContent = DB.formatCurrency(stats.reloadTotal);
@@ -1943,7 +1972,7 @@ const App = {
       document.getElementById('dashCashDiff').className = `card-diff ${cdType}`;
 
       // Capital
-      document.getElementById('dashCapitalTotal').textContent = DB.formatCurrency(stats.totalCapital);
+      document.getElementById('dashCapitalTotal').textContent = DB.formatCurrency(stats.grossCapital || stats.totalCapital);
       document.getElementById('dashCapitalDiff').textContent = `${overallType === 'profit' ? '▲' : overallType === 'loss' ? '▼' : '➖'} ${DB.formatCurrency(Math.abs(overallDiff))}`;
       document.getElementById('dashCapitalDiff').className = `card-diff ${overallType}`;
 
@@ -2120,7 +2149,7 @@ const App = {
             <div style="display:flex; align-items:center; gap:8px;">
               <button type="button" class="btn btn-xs" onclick="event.stopPropagation(); App.shareUpdateViaWhatsApp('${u.id}');" style="background:#16a34a; color:#fff; font-weight:700; padding:3px 7px; font-size:0.75rem; border:none; border-radius:6px; cursor:pointer;" title="Share this update to WhatsApp">📲</button>
               <div style="font-size:1.1rem; font-weight:900; color:var(--accent-green); text-align:right;">
-                ${DB.formatCurrency(vals.totalCapital)}
+                ${DB.formatCurrency(vals.grossCapital)}
               </div>
             </div>
           </div>
@@ -2138,9 +2167,23 @@ const App = {
               <span class="update-total-value">${DB.formatCurrency(vals.totalCash)}</span>
             </div>
             <div class="update-total-item">
-              <span class="update-total-label">💰 Total Capital</span>
-              <span class="update-total-value" style="color:var(--accent-green); font-weight:900;">${DB.formatCurrency(vals.totalCapital)}</span>
+              <span class="update-total-label">💰 Gross Capital</span>
+              <span class="update-total-value" style="color:var(--accent-green); font-weight:900;">${DB.formatCurrency(vals.grossCapital)}</span>
             </div>
+            ${(vals.customerCreditsPending > 0 || vals.repCreditsPending > 0) ? `
+              <div class="update-total-item">
+                <span class="update-total-label">👤 Cust Credits (+)</span>
+                <span class="update-total-value" style="color:var(--accent-gold);">${DB.formatCurrency(vals.customerCreditsPending)}</span>
+              </div>
+              <div class="update-total-item">
+                <span class="update-total-label">🤝 Rep Due (-)</span>
+                <span class="update-total-value" style="color:#f97316;">${DB.formatCurrency(vals.repCreditsPending)}</span>
+              </div>
+              <div class="update-total-item">
+                <span class="update-total-label">💎 Net Capital</span>
+                <span class="update-total-value" style="color:#38bdf8; font-weight:800;">${DB.formatCurrency(vals.netCapital)}</span>
+              </div>
+            ` : ''}
           </div>
           ${diffBadges}
         </div>`;
@@ -2749,13 +2792,47 @@ const App = {
       liveAdjBreakdownEl.textContent = `Credits (+): ${DB.formatCurrency(creditsTotal)} | Routers (+): ${DB.formatCurrency(routersTotal)} | Top-ups (-): ${DB.formatCurrency(topupsTotal)}`;
     }
 
-    // 3. Grand Total Capital
+    const shopSelectEl = document.getElementById('updateShopSelect');
+    const shopId = (shopSelectEl && shopSelectEl.value) ? shopSelectEl.value : DB.getActiveShopId();
+    const custCreditStats = (shopId && DB.getCreditsStats) ? DB.getCreditsStats(shopId) : { totalPending: 0, countPending: 0 };
+    const repCreditStats = (shopId && DB.getRepCreditsStats) ? DB.getRepCreditsStats(shopId) : { totalPending: 0, pendingCount: 0 };
+
+    const custCreditsPending = custCreditStats.totalPending || 0;
+    const repCreditsPending = repCreditStats.totalPending || 0;
+
+    // 3. Physical + Gross Assets + True Net Capital
     const physicalCapital = reloadFullTotal + bankGrandTotal;
+    const grossCapital = physicalCapital + custCreditsPending;
+    const netCapital = grossCapital - repCreditsPending;
+
+    const liveCustCreditsVal = document.getElementById('liveCustCreditsVal');
+    if (liveCustCreditsVal) liveCustCreditsVal.textContent = DB.formatCurrency(custCreditsPending);
+
+    const liveCustCreditCountPill = document.getElementById('liveCustCreditCountPill');
+    if (liveCustCreditCountPill) liveCustCreditCountPill.textContent = `${custCreditStats.countPending || 0} Pending`;
+
+    const formulaCustCreditVal = document.getElementById('formulaCustCreditVal');
+    if (formulaCustCreditVal) formulaCustCreditVal.textContent = DB.formatCurrency(custCreditsPending);
+
+    const livePhysicalCapitalSub = document.getElementById('livePhysicalCapitalSub');
+    if (livePhysicalCapitalSub) livePhysicalCapitalSub.textContent = DB.formatCurrency(physicalCapital);
+
     const totalCapitalEl = document.getElementById('updateTotalCapital');
-    if (totalCapitalEl) totalCapitalEl.textContent = DB.formatCurrency(physicalCapital);
+    if (totalCapitalEl) totalCapitalEl.textContent = DB.formatCurrency(grossCapital);
+
+    const liveRepCreditsDueVal = document.getElementById('liveRepCreditsDueVal');
+    if (liveRepCreditsDueVal) liveRepCreditsDueVal.textContent = DB.formatCurrency(repCreditsPending);
+
+    const liveRepCreditCountPill = document.getElementById('liveRepCreditCountPill');
+    if (liveRepCreditCountPill) liveRepCreditCountPill.textContent = `${repCreditStats.pendingCount || 0} Pending`;
+
+    const liveTrueNetCapitalVal = document.getElementById('liveTrueNetCapitalVal');
+    if (liveTrueNetCapitalVal) liveTrueNetCapitalVal.textContent = DB.formatCurrency(netCapital);
+
+    // Render live pending credits & rep credits breakdown panel right below Section 4
+    this.renderLiveUpdateCreditsBreakdown(shopId);
 
     // Diffs vs Previous Update
-    const shopId = DB.getActiveShopId();
     const prevUpdate = shopId ? DB.getLastUpdate(shopId) : null;
     const simsDiffBadge = document.getElementById('liveSimsDiffBadge');
     const cashDrawerDiffBadge = document.getElementById('liveCashDrawerDiffBadge');
@@ -2784,7 +2861,8 @@ const App = {
     const bankDiff = bankGrandTotal - prevVals.bankTotal;
     const cashFlowDiff = totalCashInDrawer - (prevVals.totalCash || 0);
     const physicalDiff = physicalCapital - prevVals.totalCapital;
-    const adjustedDiff = (physicalCapital + creditsTotal + routersTotal) - (prevVals.totalCapital + topupsTotal);
+    const prevNetBase = prevVals.hasCreditSnapshot ? prevVals.netCapital : prevVals.totalCapital;
+    const adjustedDiff = (netCapital + creditsTotal + routersTotal) - (prevNetBase + topupsTotal);
 
     const formatBadge = (diff) => {
       const type = diff > 0 ? 'profit' : diff < 0 ? 'loss' : 'neutral';
@@ -2880,13 +2958,86 @@ const App = {
                 ${netCard.textVal}
               </div>
               <div style="font-size:0.75rem; color:var(--text-secondary); margin-top:2px;">
-                Grand Capital: ${DB.formatCurrency(physicalCapital)}
+                Net Capital: <strong>${DB.formatCurrency(netCapital)}</strong> (Gross: ${DB.formatCurrency(grossCapital)})
               </div>
             </div>
           </div>
         </div>
       `;
     }
+  },
+
+  renderLiveUpdateCreditsBreakdown(shopId) {
+    const panel = document.getElementById('liveUpdateCreditsPanel');
+    if (!panel) return;
+    const isSi = I18N.currentLang === 'si';
+    const pendingCust = (shopId && DB.getCredits) ? DB.getCredits(shopId, false) : [];
+    const pendingRep = (shopId && DB.getRepCredits) ? DB.getRepCredits(shopId, false) : [];
+
+    if (pendingCust.length === 0 && pendingRep.length === 0) {
+      panel.innerHTML = '';
+      return;
+    }
+
+    const custTotal = pendingCust.reduce((s, c) => s + (parseFloat(c.amount) || 0), 0);
+    const repTotal = pendingRep.reduce((s, r) => s + (parseFloat(r.amount) || 0), 0);
+
+    const custRows = pendingCust.map(c => `
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:7px 10px; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.07); border-radius:6px; font-size:0.8rem;">
+        <div style="min-width:0; flex:1;">
+          <div style="font-weight:700; color:var(--text-primary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">👤 ${c.customerName} <span style="font-size:0.7rem; color:var(--text-muted); font-weight:500;">(${c.network || 'SIM'}${c.phone ? ' • ' + c.phone : ''})</span></div>
+          <div style="font-size:0.7rem; color:var(--text-muted);">📅 ${DB.formatDate(c.date)} ${c.note ? '• ' + c.note : ''}</div>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
+          <strong style="color:var(--accent-gold); font-size:0.88rem;">${DB.formatCurrency(c.amount)}</strong>
+          <button type="button" class="btn btn-xs btn-success" onclick="App.promptSettleCredit('${c.id}')" style="padding:3px 8px; font-size:0.72rem; font-weight:700; background:#16a34a; border:none; border-radius:5px; color:#fff; cursor:pointer;" title="Settle & Add to Cash Drawer">✅ Settle</button>
+        </div>
+      </div>
+    `).join('');
+
+    const repRows = pendingRep.map(r => `
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:7px 10px; background:rgba(255,255,255,0.03); border:1px solid rgba(234,88,12,0.2); border-radius:6px; font-size:0.8rem;">
+        <div style="min-width:0; flex:1;">
+          <div style="font-weight:700; color:var(--text-primary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">🤝 ${r.repName} <span style="font-size:0.7rem; color:#fdba74; font-weight:600;">(${r.network || 'SIM'})</span></div>
+          <div style="font-size:0.7rem; color:var(--text-muted);">📅 Taken: ${DB.formatDate(r.takenDate)} • Due: ${DB.formatDate(r.dueDate)}</div>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
+          <strong style="color:#f97316; font-size:0.88rem;">${DB.formatCurrency(r.amount)}</strong>
+          <button type="button" class="btn btn-xs" onclick="App.showSettleRepCreditModal('${r.id}')" style="padding:3px 8px; font-size:0.72rem; font-weight:700; background:#ea580c; border:none; border-radius:5px; color:#fff; cursor:pointer;" title="Settle Rep Payment">💰 Settle</button>
+        </div>
+      </div>
+    `).join('');
+
+    panel.innerHTML = `
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:12px;">
+        ${pendingCust.length > 0 ? `
+          <div style="background:rgba(245,158,11,0.06); border:1px solid rgba(245,158,11,0.3); border-radius:var(--radius-sm); padding:12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+              <div style="font-size:0.82rem; font-weight:800; color:var(--accent-gold);">
+                👤 ${isSi ? 'දැනට ලැබීමට ඇති Customer Credits' : 'Pending Customer Credits'} (${pendingCust.length})
+              </div>
+              <strong style="color:var(--accent-gold); font-size:0.9rem;">${DB.formatCurrency(custTotal)}</strong>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:6px; max-height:190px; overflow-y:auto;">
+              ${custRows}
+            </div>
+          </div>
+        ` : ''}
+        ${pendingRep.length > 0 ? `
+          <div style="background:rgba(234,88,12,0.06); border:1px solid rgba(234,88,12,0.3); border-radius:var(--radius-sm); padding:12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+              <div style="font-size:0.82rem; font-weight:800; color:#fb923c;">
+                🤝 ${isSi ? 'රෙෆ්ලට ගෙවීමට ඇති ණය (Rep Credits)' : 'Pending Rep Credits Due'} (${pendingRep.length})
+              </div>
+              <strong style="color:#f97316; font-size:0.9rem;">${DB.formatCurrency(repTotal)}</strong>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:6px; max-height:190px; overflow-y:auto;">
+              ${repRows}
+            </div>
+          </div>
+        ` : ''}
+      </div>
+    `;
   },
 
   submitUpdate(action = 'save_only') {
@@ -3210,10 +3361,16 @@ const App = {
     }
     msg += `\n`;
 
-    // 4. Grand Total Capital
+    // 4. Grand Total Capital & Credit Breakdown
     msg += `=================================\n`;
-    msg += `💰 *GRAND TOTAL CAPITAL:* *${DB.formatCurrency(vals.totalCapital)}*\n`;
-    msg += `🧮 [Reload Total (Sec 1 + 2): ${DB.formatCurrency(vals.reloadTotal)}] + [Bank Total (Sec 3): ${DB.formatCurrency(vals.bankTotal)}] = *${DB.formatCurrency(vals.totalCapital)}*\n`;
+    msg += `💰 *GROSS CAPITAL & CREDITS:* *${DB.formatCurrency(vals.grossCapital)}*\n`;
+    msg += `🧮 [Reload: ${DB.formatCurrency(vals.reloadTotal)}] + [Bank: ${DB.formatCurrency(vals.bankTotal)}]`
+      + (vals.customerCreditsPending > 0 ? ` + [Cust Credits: ${DB.formatCurrency(vals.customerCreditsPending)}]` : '')
+      + ` = *${DB.formatCurrency(vals.grossCapital)}*\n`;
+    if (vals.repCreditsPending > 0) {
+      msg += `🤝 *(-) Rep Credits Due:* -${DB.formatCurrency(vals.repCreditsPending)}\n`;
+      msg += `💎 *TRUE NET CAPITAL:* *${DB.formatCurrency(vals.netCapital)}*\n`;
+    }
     msg += `=================================\n\n`;
 
     // 6. Independent Margins & Operating Results vs Previous Update
@@ -3422,9 +3579,23 @@ const App = {
               <span class="update-total-value">${DB.formatCurrency(vals.totalCash)}</span>
             </div>
             <div class="update-total-item">
-              <span class="update-total-label">💰 Total Capital</span>
-              <span class="update-total-value" style="color:var(--accent-green); font-weight:900;">${DB.formatCurrency(vals.totalCapital)}</span>
+              <span class="update-total-label">💰 Gross Capital</span>
+              <span class="update-total-value" style="color:var(--accent-green); font-weight:900;">${DB.formatCurrency(vals.grossCapital)}</span>
             </div>
+            ${(vals.customerCreditsPending > 0 || vals.repCreditsPending > 0) ? `
+              <div class="update-total-item">
+                <span class="update-total-label">👤 Cust Credits (+)</span>
+                <span class="update-total-value" style="color:var(--accent-gold);">${DB.formatCurrency(vals.customerCreditsPending)}</span>
+              </div>
+              <div class="update-total-item">
+                <span class="update-total-label">🤝 Rep Due (-)</span>
+                <span class="update-total-value" style="color:#f97316;">${DB.formatCurrency(vals.repCreditsPending)}</span>
+              </div>
+              <div class="update-total-item">
+                <span class="update-total-label">💎 Net Capital</span>
+                <span class="update-total-value" style="color:#38bdf8; font-weight:800;">${DB.formatCurrency(vals.netCapital)}</span>
+              </div>
+            ` : ''}
           </div>
           ${diffBadges}
         </div>`;
@@ -5038,6 +5209,14 @@ const App = {
           <button type="button" class="btn btn-xs btn-ghost" onclick="App.setRepDueDateDays(14)" style="border:1px solid var(--border-glass); padding:2px 8px; font-size:0.75rem;">+2 Weeks (සති 2)</button>
         </div>
 
+        <!-- Credit SIM Auto-Add Option (Only visible when credit is active) -->
+        <div id="repCreditSimOptionRow" style="display:none; background:rgba(234,88,12,0.08); border:1px solid rgba(234,88,12,0.28); border-radius:var(--radius-sm); padding:10px 12px;">
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.82rem; color:var(--text-primary);">
+            <input type="checkbox" id="repAddToSimBalance" style="accent-color:#ea580c; width:16px; height:16px;">
+            <span>${isSi ? '📱 දැනටමත් SIM එකට ලැබුණු බව සක්‍රිය SIM ශේෂයට (+Rs.) ක්ෂණිකව එකතු කරන්න (Optional)' : 'Auto-add this amount to active SIM float immediately'}</span>
+          </label>
+        </div>
+
         <!-- Cash Details & Drawer Option (Only visible when cash is active) -->
         <div id="repCashDetailsRow" style="background:rgba(16,185,129,0.08); border:1px solid rgba(16,185,129,0.25); border-radius:var(--radius-sm); padding:10px 12px;">
           <div style="display:flex; align-items:center; gap:8px; color:#10b981; font-weight:700; font-size:0.85rem;">
@@ -5077,6 +5256,7 @@ const App = {
             const takenDate = document.getElementById('repCreditTakenDate')?.value || today;
             const dueDate = document.getElementById('repCreditDueDate')?.value || d3Str;
             const recordDrawerExpense = document.getElementById('repRecordDrawerExpense')?.checked || false;
+            const addToSimBalance = document.getElementById('repAddToSimBalance')?.checked || false;
             const notes = document.getElementById('repCreditNotes')?.value?.trim() || '';
 
             if (!shopId) { this.showToast('Please select a shop', 'error'); return; }
@@ -5093,6 +5273,7 @@ const App = {
               takenDate,
               dueDate: purchaseType === 'credit' ? dueDate : takenDate,
               recordDrawerExpense: purchaseType === 'cash' ? recordDrawerExpense : false,
+              addToSimBalance: purchaseType === 'credit' ? addToSimBalance : false,
               notes
             });
 
@@ -5127,6 +5308,7 @@ const App = {
     const dueWrapper = document.getElementById('repDueDateWrapper');
     const quickPresets = document.getElementById('repQuickPresetsRow');
     const cashDetails = document.getElementById('repCashDetailsRow');
+    const simOptionRow = document.getElementById('repCreditSimOptionRow');
     const saveBtn = document.getElementById('repModalSaveBtn');
 
     if (type === 'cash') {
@@ -5144,6 +5326,7 @@ const App = {
       }
       if (dueWrapper) dueWrapper.style.display = 'none';
       if (quickPresets) quickPresets.style.display = 'none';
+      if (simOptionRow) simOptionRow.style.display = 'none';
       if (cashDetails) cashDetails.style.display = 'block';
       if (saveBtn) {
         saveBtn.textContent = isSi ? '💾 කැෂ් රීලෝඩ් සුරකින්න (Save)' : '💾 Save Cash Reload';
@@ -5166,6 +5349,7 @@ const App = {
       }
       if (dueWrapper) dueWrapper.style.display = 'block';
       if (quickPresets) quickPresets.style.display = 'flex';
+      if (simOptionRow) simOptionRow.style.display = 'block';
       if (cashDetails) cashDetails.style.display = 'none';
       if (saveBtn) {
         saveBtn.textContent = isSi ? '💾 රෙෆ් ණය සටහන් කරන්න (Save)' : '💾 Save Rep Credit';
@@ -5247,9 +5431,10 @@ const App = {
         <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px;">
           <div class="form-group" style="margin-bottom:0;">
             <label class="form-label">${isSi ? 'ගෙවූ ක්‍රමය (Paid From)' : 'Paid From'}</label>
-            <select class="form-select" id="settleRepPaidFrom">
-              <option value="cash" selected>💵 Cash Drawer (ලාච්චුවේ මුදලින්)</option>
-              <option value="bank">🏦 Bank Account (බැංකුවෙන් / Transfer)</option>
+            <select class="form-select" id="settleRepPaidFrom" onchange="const grp=document.getElementById('settleRepBankGroup'); if(grp) grp.style.display=(this.value==='bank'?'block':'none');">
+              <option value="cash" selected>💵 ${isSi ? 'Cash Drawer වලින් අඩු කරන්න' : 'Deduct from Cash Drawer'}</option>
+              <option value="bank">🏦 ${isSi ? 'Bank ගිණුමෙන් අඩු කරන්න' : 'Deduct from Bank Account'}</option>
+              <option value="none">📝 ${isSi ? 'සවස Update එකේදී අතින් අඩු කරමි (Record Only)' : 'Record Only (Already counted in drawer)'}</option>
             </select>
           </div>
           <div class="form-group" style="margin-bottom:0;">
@@ -5258,9 +5443,21 @@ const App = {
           </div>
         </div>
 
+        <div class="form-group" id="settleRepBankGroup" style="display:none; margin-bottom:0;">
+          <label class="form-label">${isSi ? 'බැංකුව තෝරන්න (Select Bank)' : 'Select Bank Account'}</label>
+          <select class="form-select" id="settleRepBankName">
+            <option value="Commercial Bank">Commercial Bank</option>
+            <option value="BOC">BOC</option>
+            <option value="HNB">HNB</option>
+            <option value="Sampath Bank">Sampath Bank</option>
+            <option value="People's Bank">People's Bank</option>
+            <option value="Other Bank">Other Bank</option>
+          </select>
+        </div>
+
         <div class="form-group" style="margin-bottom:0;">
           <label class="form-label">${isSi ? 'මුදල් ගෙවූ සේවකයා (Cashier Name)' : 'Cashier Name'}</label>
-          <input type="text" class="form-input" id="settleRepCashier" placeholder="Cashier Name">
+          <input type="text" class="form-input" id="settleRepCashier" placeholder="Cashier Name" value="${this.currentBranchCashierName || ''}">
         </div>
 
         <div class="form-group" style="margin-bottom:0;">
@@ -5275,31 +5472,70 @@ const App = {
       bodyHtml,
       [
         { text: isSi ? 'අවලංගුයි' : 'Cancel', class: 'btn-ghost', onClick: () => this.closeModal() },
-        { text: isSi ? '✅ ගෙවීම තහවුරු කරන්න (Confirm)' : '✅ Confirm Payment', class: 'btn-success', style: 'background:#16a34a; font-weight:800;', onClick: () => {
+        { text: isSi ? '✅ ගෙවීම තහවුරු කරන්න (Confirm)' : '✅ Confirm Payment', class: 'btn-success', style: 'background:#16a34a; font-weight:800;', onClick: async () => {
           const paidAmount = parseFloat(document.getElementById('settleRepPaidAmount')?.value) || item.amount;
           const paidFrom = document.getElementById('settleRepPaidFrom')?.value || 'cash';
+          const bankName = document.getElementById('settleRepBankName')?.value || '';
           const paidDate = document.getElementById('settleRepPaidDate')?.value || today;
           const settledBy = document.getElementById('settleRepCashier')?.value?.trim() || '';
           const notes = document.getElementById('settleRepNotes')?.value?.trim() || '';
+          const destText = paidFrom === 'bank' ? `🏦 ${bankName}` : paidFrom === 'none' ? '📝 Record Only' : (isSi ? '💵 Cash Drawer' : '💵 Cash Drawer');
 
-          DB.settleRepCredit(creditId, {
-            paidAmount,
-            paidFrom,
-            paidDate,
-            settledBy,
-            notes
+          await this.runModalActionWithFeedback({
+            modalTitle: isSi ? '🤝 රෙෆ් ණය පියවීම' : '🤝 Settling Rep Credit',
+            loadingIcon: '☁️',
+            loadingTitle: isSi ? 'රෙෆ් ගෙවීම Cloud වෙත සටහන් වේ...' : 'Recording Rep Settlement to Cloud...',
+            loadingSubtitle: isSi
+              ? `<strong>${item.repName}</strong> ට ${DB.formatCurrency(paidAmount)} ගෙවා රෙෆ් ණය අවසන් කෙරේ (බොරු Loss නොවී Net Capital රැකේ)...`
+              : `Settling ${DB.formatCurrency(paidAmount)} to <strong>${item.repName}</strong>...`,
+            loadingStep: isSi ? '💾 ගිණුම් හා Net Capital සමමුහුර්ත කෙරේ...' : '💾 Updating Net Capital & syncing Cloud...',
+            executeFn: async () => {
+              DB.settleRepCredit(creditId, {
+                paidAmount,
+                paidFrom,
+                bankName,
+                paidDate,
+                settledBy,
+                notes
+              });
+              this.updateTopBarBadges();
+              if (this.currentPage === 'credits') {
+                this.switchLedgerTab('rep_credits');
+              } else if (this.currentPage === 'update') {
+                this.renderUpdateForm();
+              } else {
+                this.renderDashboard();
+              }
+            },
+            renderSuccessHtml: () => `
+              <div style="text-align:center; padding:26px 16px;">
+                <div style="font-size:3.5rem; margin-bottom:10px; animation: scalePop 0.4s ease-out;">🎉</div>
+                <h3 style="font-size:1.3rem; font-weight:800; color:var(--accent-green); margin-bottom:8px;">
+                  ${isSi ? 'රෙෆ් ණය සාර්ථකව පියවා අවසන්!' : 'Rep Credit Settled Successfully!'}
+                </h3>
+                <p style="font-size:0.86rem; color:var(--text-secondary); margin-bottom:18px;">
+                  ${isSi ? 'රෙෆ් ණය පියවීම නිසා කිසිදු අලාභයක් (Loss) නොවී Net Capital නිවැරදිව යාවත්කාලීන විය.' : 'Rep liability cleared and Net Capital stayed balanced.'}
+                </p>
+                <div style="background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.1); border-radius:var(--radius-sm); padding:12px 16px; max-width:340px; margin:0 auto 22px auto; text-align:left; font-size:0.85rem;">
+                  <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                    <span style="color:var(--text-muted);">${isSi ? 'නියෝජිතයා (Rep):' : 'Rep:'}</span>
+                    <strong>${item.repName} (${item.network})</strong>
+                  </div>
+                  <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                    <span style="color:var(--text-muted);">${isSi ? 'ගෙවූ මුදල:' : 'Paid Amount:'}</span>
+                    <strong style="color:var(--accent-green);">${DB.formatCurrency(paidAmount)}</strong>
+                  </div>
+                  <div style="display:flex; justify-content:space-between; padding-top:6px; border-top:1px dashed rgba(255,255,255,0.15);">
+                    <span style="color:var(--text-muted);">${isSi ? 'ගෙවූ ගිණුම:' : 'Paid From:'}</span>
+                    <strong>${destText}</strong>
+                  </div>
+                </div>
+                <button type="button" class="btn btn-primary" onclick="App.closeModal();" style="font-weight:800; padding:10px 26px; font-size:0.95rem;">
+                  🚀 ${isSi ? 'සම්පූර්ණයි (Done)' : 'Done'}
+                </button>
+              </div>
+            `
           });
-
-          this.closeModal();
-          this.showToast(isSi ? `✅ රෙෆ්ට ගෙවූ මුදල (${DB.formatCurrency(paidAmount)}) සටහන් විය!` : 'Rep credit settled successfully ✅', 'success');
-          this.updateTopBarBadges();
-          if (this.currentPage === 'credits') {
-            this.switchLedgerTab('rep_credits');
-          } else if (this.currentPage === 'update') {
-            this.renderUpdateForm();
-          } else {
-            this.renderDashboard();
-          }
         }}
       ]
     );
@@ -5425,7 +5661,9 @@ const App = {
                 DB.settleCredit(creditId, note, destination);
                 this.updateTopBarBadges();
                 this.renderCreditsPage();
-                if (this.currentPage === 'dashboard') {
+                if (this.currentPage === 'update') {
+                  this.renderUpdateForm();
+                } else if (this.currentPage === 'dashboard') {
                   this.renderDashboard();
                 }
               },
@@ -5698,6 +5936,8 @@ Thank you! - ${shopName}`;
             
             if (this.currentPage === 'credits') {
               this.renderCreditsPage();
+            } else if (this.currentPage === 'update') {
+              this.renderUpdateForm();
             } else if (this.currentPage === 'dashboard') {
               this.renderDashboard();
             }
@@ -5809,6 +6049,8 @@ Thank you! - ${shopName}`;
 
             if (this.currentPage === 'credits') {
               this.renderCreditsPage();
+            } else if (this.currentPage === 'update') {
+              this.renderUpdateForm();
             } else if (this.currentPage === 'dashboard') {
               this.renderDashboard();
             }
@@ -5921,6 +6163,8 @@ Thank you! - ${shopName}`;
 
             if (this.currentPage === 'credits') {
               this.renderCreditsPage();
+            } else if (this.currentPage === 'update') {
+              this.renderUpdateForm();
             } else if (this.currentPage === 'dashboard') {
               this.renderDashboard();
             }

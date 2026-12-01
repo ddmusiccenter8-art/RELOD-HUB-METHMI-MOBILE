@@ -1207,6 +1207,13 @@ const DB = {
       }
     }
 
+    // 5. Credit & Net Capital Snapshot (Receivables & Payables)
+    const hasCreditSnapshot = (u.netCapital !== undefined);
+    const customerCreditsPending = (u.customerCreditsPending !== undefined) ? (parseFloat(u.customerCreditsPending) || 0) : 0;
+    const repCreditsPending = (u.repCreditsPending !== undefined) ? (parseFloat(u.repCreditsPending) || 0) : 0;
+    const grossCapital = (u.grossCapital !== undefined) ? (parseFloat(u.grossCapital) || 0) : (totalCapital + customerCreditsPending);
+    const netCapital = hasCreditSnapshot ? (parseFloat(u.netCapital) || 0) : (grossCapital - repCreditsPending);
+
     return {
       dialog, mobitel, airtel, hutch, ezcash,
       simTotal, // Pure SIM Float
@@ -1220,7 +1227,12 @@ const DB = {
       bankTotal, // Bank Accounts + Bank Cash Total
       totalCash, // Pure Cash in Drawer Total
       cashInDrawer: totalCash,
-      totalCapital, // Reload Total + Bank Total
+      totalCapital, // Physical Reload Total + Bank Total
+      customerCreditsPending,
+      repCreditsPending,
+      grossCapital, // Physical + Pending Customer Credits
+      netCapital,   // Gross Capital - Pending Rep Credits
+      hasCreditSnapshot,
       reloadDenominations: (u.reload && u.reload.denominations) ? u.reload.denominations : null,
       hubDenominations: (u.reload && u.reload.hubDenominations) ? u.reload.hubDenominations : null
     };
@@ -1414,6 +1426,10 @@ const DB = {
         topupsTotal
       },
       totalCapital,
+      customerCreditsPending: 0,
+      repCreditsPending: 0,
+      grossCapital: totalCapital,
+      netCapital: totalCapital,
       notes: updateData.notes || '',
       // Canonical helpers for backwards compatibility:
       simTotal: reloadSimTotal,
@@ -1423,6 +1439,7 @@ const DB = {
       comparison: null
     };
 
+    this._applyCreditSnapshotToUpdate(update);
     const prevUpdate = this.getLastUpdate(update.shopId);
     update.comparison = this.calculateComparison(update, prevUpdate);
 
@@ -1530,6 +1547,7 @@ const DB = {
     existingUpdate.cashInDrawer = totalCash;
     existingUpdate.reloadTotal = reloadTotal;
 
+    this._applyCreditSnapshotToUpdate(existingUpdate);
     const prevUpdate = this.getLastUpdateBefore(existingUpdate.shopId, existingUpdate.timestamp);
     existingUpdate.comparison = this.calculateComparison(existingUpdate, prevUpdate);
 
@@ -1627,6 +1645,7 @@ const DB = {
         lastUpdate.reloadTotal = Math.max(0, (parseFloat(lastUpdate.reloadTotal) || 0) - amt);
         lastUpdate.totalCapital = Math.max(0, (parseFloat(lastUpdate.totalCapital) || 0) - amt);
 
+        this._applyCreditSnapshotToUpdate(lastUpdate);
         const prevUpdate = this.getLastUpdateBefore(item.shopId, lastUpdate.timestamp);
         lastUpdate.comparison = this.calculateComparison(lastUpdate, prevUpdate);
 
@@ -1700,6 +1719,7 @@ const DB = {
           lastUpdate.totalCapital = (parseFloat(lastUpdate.totalCapital) || 0) + amt;
         }
 
+        this._applyCreditSnapshotToUpdate(lastUpdate);
         const prevUpdate = this.getLastUpdateBefore(item.shopId, lastUpdate.timestamp);
         lastUpdate.comparison = this.calculateComparison(lastUpdate, prevUpdate);
 
@@ -1711,6 +1731,8 @@ const DB = {
           this._syncToFirebase('payment_tracker_updates', lastUpdate.id, lastUpdate);
         }
       }
+    } else if (item.shopId) {
+      this._refreshLastUpdateCreditSnapshot(item.shopId);
     }
 
     return true;
@@ -1787,6 +1809,11 @@ const DB = {
     // 2. Filter local array
     credits = credits.filter(c => c.id !== creditId && !this._isIdDeleted('credit', c.id));
     this.saveCredits(credits);
+
+    // 2.5 Refresh credit snapshot after credit removal
+    if (item.shopId) {
+      this._refreshLastUpdateCreditSnapshot(item.shopId);
+    }
 
     // 3. Mark tombstone in Firestore (soft delete) so other devices instantly purge it
     const tombstone = {
@@ -2505,6 +2532,35 @@ const DB = {
     return parseFloat(m) || 0;
   },
 
+  _applyCreditSnapshotToUpdate(u) {
+    if (!u || !u.shopId) return u;
+    const physicalCapital = this.extractValues(u).totalCapital;
+    const custPending = this.getCreditsStats ? (this.getCreditsStats(u.shopId).totalPending || 0) : 0;
+    const repPending = this.getRepCreditsStats ? (this.getRepCreditsStats(u.shopId).totalPending || 0) : 0;
+    u.customerCreditsPending = custPending;
+    u.repCreditsPending = repPending;
+    u.grossCapital = physicalCapital + custPending;
+    u.netCapital = u.grossCapital - repPending;
+    return u;
+  },
+
+  _refreshLastUpdateCreditSnapshot(shopId) {
+    if (!shopId) return null;
+    const lastUpdate = this.getLastUpdate(shopId);
+    if (!lastUpdate) return null;
+    this._applyCreditSnapshotToUpdate(lastUpdate);
+    const prevUpdate = this.getLastUpdateBefore(shopId, lastUpdate.timestamp);
+    lastUpdate.comparison = this.calculateComparison(lastUpdate, prevUpdate);
+    const allUpdates = this.getUpdates(true);
+    const idx = allUpdates.findIndex(u => u.id === lastUpdate.id);
+    if (idx !== -1) {
+      allUpdates[idx] = lastUpdate;
+      this.saveUpdates(allUpdates);
+      this._syncToFirebase('payment_tracker_updates', lastUpdate.id, lastUpdate);
+    }
+    return lastUpdate;
+  },
+
   calculateComparison(currentUpdate, previousUpdate) {
     const curr = this.extractValues(currentUpdate);
     const creditsGiven = currentUpdate?.adjustments?.creditsTotal || (Array.isArray(currentUpdate?.adjustments?.credits) ? currentUpdate.adjustments.credits.reduce((s, c) => s + (parseFloat(c.amount) || 0), 0) : 0);
@@ -2520,7 +2576,7 @@ const DB = {
         reload: { current: curr.reloadTotal, previous: 0, diff: 0, type: 'neutral' },
         mobileRental: { current: curr.bankTotal, previous: 0, diff: 0, type: 'neutral' },
         physical: { current: curr.totalCapital, previous: 0, diff: 0, type: 'neutral' },
-        overall: { current: curr.totalCapital, previous: 0, diff: 0, type: 'neutral' },
+        overall: { current: curr.netCapital, previous: 0, diff: 0, type: 'neutral' },
         adjustments: { credits: creditsGiven, routers: routerExpenses, topups: topupsReceived }
       };
     }
@@ -2532,9 +2588,11 @@ const DB = {
     const cashDiff = curr.totalCash - prev.totalCash;
     const physicalDiff = curr.totalCapital - prev.totalCapital;
 
-    // Adjusted Operating Net Difference between the two days:
-    // (Ending Assets + Uncollected Receivables + Operating Expenses) - (Starting Assets + Injected Capital)
-    const adjustedDiff = (curr.totalCapital + creditsGiven + routerExpenses) - (prev.totalCapital + topupsReceived);
+    // True Net Capital Comparison (Physical + Customer Credits - Rep Credits Due)
+    // Prevents false profit when taking Rep Reload on credit & prevents false loss when settling Customer/Rep credits!
+    const currNetBase = curr.hasCreditSnapshot ? curr.netCapital : curr.totalCapital;
+    const prevNetBase = prev.hasCreditSnapshot ? prev.netCapital : prev.totalCapital;
+    const adjustedDiff = (currNetBase + creditsGiven + routerExpenses) - (prevNetBase + topupsReceived);
     const overallType = Math.abs(adjustedDiff) < 0.5 ? 'neutral' : (adjustedDiff > 0 ? 'profit' : 'loss');
 
     return {
@@ -2671,10 +2729,18 @@ const DB = {
     });
 
     const totalCapital = totalReload + totalBank;
+    const customerCreditsPending = this.getCreditsStats ? (this.getCreditsStats(null).totalPending || 0) : 0;
+    const repCreditsPending = this.getRepCreditsStats ? (this.getRepCreditsStats(null).totalPending || 0) : 0;
+    const grossCapital = totalCapital + customerCreditsPending;
+    const netCapital = grossCapital - repCreditsPending;
 
     return {
       hasData,
       totalCapital,
+      grossCapital,
+      netCapital,
+      customerCreditsPending,
+      repCreditsPending,
       reloadTotal: totalReload,
       bankTotal: totalBank,
       simTotal: totalSim,
@@ -2842,8 +2908,10 @@ const DB = {
     const bankNet = closingVals.bankTotal - openingVals.bankTotal;
     const cashNet = closingVals.totalCash - openingVals.totalCash;
 
-    // True Net Operating Profit/Loss across the period
-    const net = (closingVals.totalCapital + creditsTotal + routersTotal) - (openingVals.totalCapital + topupsTotal);
+    // True Net Operating Profit/Loss across the period (using Net Capital when credit snapshots exist)
+    const closeBase = closingVals.hasCreditSnapshot ? closingVals.netCapital : closingVals.totalCapital;
+    const openBase = openingVals.hasCreditSnapshot ? openingVals.netCapital : openingVals.totalCapital;
+    const net = (closeBase + creditsTotal + routersTotal) - (openBase + topupsTotal);
     const type = Math.abs(net) < 1 ? 'neutral' : (net > 0 ? 'profit' : 'loss');
 
     return {
@@ -3540,6 +3608,33 @@ const DB = {
       }
     }
 
+    // If Credit purchase and user opted to add immediately to active SIM balance
+    if (!isCash && data.addToSimBalance && item.shopId && item.amount > 0) {
+      const lastUpdate = this.getLastUpdate(item.shopId);
+      if (lastUpdate) {
+        const amt = parseFloat(item.amount) || 0;
+        const simKey = (item.network || 'dialog').toLowerCase().trim();
+        if (!lastUpdate.reload) lastUpdate.reload = {};
+        lastUpdate.reload[simKey] = (parseFloat(lastUpdate.reload[simKey]) || 0) + amt;
+        lastUpdate.reload.simTotal = (parseFloat(lastUpdate.reload.simTotal) || 0) + amt;
+        lastUpdate.reload.total = (parseFloat(lastUpdate.reload.total) || 0) + amt;
+        lastUpdate.simTotal = (parseFloat(lastUpdate.simTotal) || 0) + amt;
+        lastUpdate.reloadTotal = (parseFloat(lastUpdate.reloadTotal) || 0) + amt;
+        lastUpdate.totalCapital = (parseFloat(lastUpdate.totalCapital) || 0) + amt;
+        const allUpdates = this.getUpdates(true);
+        const idx = allUpdates.findIndex(u => u.id === lastUpdate.id);
+        if (idx !== -1) {
+          allUpdates[idx] = lastUpdate;
+          this.saveUpdates(allUpdates);
+        }
+      }
+    }
+
+    // Always refresh credit snapshot on lastUpdate so Net Capital reflects pending Rep Credit immediately
+    if (item.shopId) {
+      this._refreshLastUpdateCreditSnapshot(item.shopId);
+    }
+
     return item;
   },
 
@@ -3548,10 +3643,14 @@ const DB = {
     const item = list.find(r => r.id === id);
     if (!item) return false;
 
+    const paidAmt = parseFloat(settlement.paidAmount) || item.amount;
+    const paidFrom = settlement.paidFrom || 'cash';
+
     item.status = 'settled';
-    item.paidAmount = parseFloat(settlement.paidAmount) || item.amount;
+    item.paidAmount = paidAmt;
     item.paidDate = settlement.paidDate || this.getTodayDate();
-    item.paidFrom = settlement.paidFrom || 'cash';
+    item.paidFrom = paidFrom;
+    if (settlement.bankName) item.paidBankName = settlement.bankName;
     item.settledBy = settlement.settledBy || '';
     item.settledNotes = (settlement.notes || '').trim();
     item.settledAt = new Date().toISOString();
@@ -3559,14 +3658,55 @@ const DB = {
 
     this.saveRepCredits(list);
     this._syncToFirebase('payment_tracker_updates', item.id, item);
+
+    // Deduct paid amount from active Cash Drawer / Bank when chosen, and refresh Net Capital snapshot!
+    if (item.shopId) {
+      const lastUpdate = this.getLastUpdate(item.shopId);
+      if (lastUpdate && paidAmt > 0 && paidFrom !== 'none') {
+        if (paidFrom === 'cash') {
+          if (!lastUpdate.reload) lastUpdate.reload = {};
+          lastUpdate.reload.cashInDrawer = Math.max(0, (parseFloat(lastUpdate.reload.cashInDrawer) || 0) - paidAmt);
+          lastUpdate.reload.drawerTotal = Math.max(0, (parseFloat(lastUpdate.reload.cashInDrawer) || 0) + (parseFloat(lastUpdate.reload.hubCash) || 0));
+          lastUpdate.reload.total = Math.max(0, (parseFloat(lastUpdate.reload.total) || 0) - paidAmt);
+          lastUpdate.cashInDrawer = Math.max(0, (parseFloat(lastUpdate.cashInDrawer) || 0) - paidAmt);
+          lastUpdate.reloadTotal = Math.max(0, (parseFloat(lastUpdate.reloadTotal) || 0) - paidAmt);
+          lastUpdate.totalCapital = Math.max(0, (parseFloat(lastUpdate.totalCapital) || 0) - paidAmt);
+        } else if (paidFrom === 'bank' && lastUpdate.mobileRental?.banks) {
+          const targetBankName = (settlement.bankName || '').toLowerCase();
+          let b = targetBankName
+            ? lastUpdate.mobileRental.banks.find(x => x.bank && x.bank.toLowerCase() === targetBankName)
+            : lastUpdate.mobileRental.banks[0];
+          if (b) {
+            b.accountAmount = Math.max(0, (parseFloat(b.accountAmount) || 0) - paidAmt);
+            b.total = (parseFloat(b.accountAmount) || 0) + (parseFloat(b.cashInDrawer) || 0);
+            lastUpdate.mobileRental.totalAccountAmount = lastUpdate.mobileRental.banks.reduce((s, x) => s + (parseFloat(x.accountAmount) || 0), 0);
+            lastUpdate.mobileRental.grandTotal = lastUpdate.mobileRental.banks.reduce((s, x) => s + (parseFloat(x.total) || 0), 0);
+            lastUpdate.bankTotal = lastUpdate.mobileRental.grandTotal;
+            lastUpdate.totalCapital = (parseFloat(lastUpdate.reloadTotal) || 0) + (parseFloat(lastUpdate.bankTotal) || 0);
+          }
+        }
+        const allUpdates = this.getUpdates(true);
+        const idx = allUpdates.findIndex(u => u.id === lastUpdate.id);
+        if (idx !== -1) {
+          allUpdates[idx] = lastUpdate;
+          this.saveUpdates(allUpdates);
+        }
+      }
+      this._refreshLastUpdateCreditSnapshot(item.shopId);
+    }
+
     return item;
   },
 
   deleteRepCredit(id) {
     let list = this.getRepCredits(null, true);
+    const target = list.find(r => r.id === id);
     list = list.filter(r => r.id !== id);
     this.saveRepCredits(list);
     this._deleteFromFirebase('payment_tracker_updates', id);
+    if (target && target.shopId) {
+      this._refreshLastUpdateCreditSnapshot(target.shopId);
+    }
     return true;
   },
 
