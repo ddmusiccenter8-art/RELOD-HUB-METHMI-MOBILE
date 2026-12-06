@@ -131,55 +131,182 @@ const DB = {
     return defaultVal;
   },
 
-  // ---- Tombstone Blacklist for Permanent Deletions ----
+  // ---- Tombstone & Settled-Lock Blacklists for Permanent Deletions & Settlements ----
   _getDeletedIdsSet(type) {
     try {
       const raw = localStorage.getItem('spt_deleted_ids_' + type);
       const arr = raw ? JSON.parse(raw) : [];
-      return new Set(Array.isArray(arr) ? arr : []);
+      return new Set(Array.isArray(arr) ? arr.filter(x => x !== null && x !== undefined && String(x).trim().length >= 3) : []);
     } catch (e) {
       return new Set();
     }
   },
 
-  _saveDeletedId(type, id) {
+  _saveDeletedId(type, id, skipCloud = false) {
     if (!id) return;
     try {
       const set = this._getDeletedIdsSet(type);
       const strId = String(id).trim();
+      if (!strId) return;
       set.add(strId);
-      const bareId = strId.replace(/^(devcred_|cred_|dc_|shift_|exp_|repcred_)/, '');
-      set.add(bareId);
-      if (type === 'device_credit') {
-        set.add('dc_' + bareId);
-        set.add('devcred_' + bareId);
-        set.add('devcred_dc_' + bareId);
-      } else if (type === 'credit') {
-        set.add('cred_' + bareId);
-        set.add('cred_cred_' + bareId);
+      const bareId = strId.replace(/^(devcred_|cred_|dc_|shift_|exp_|repcred_)+/, '');
+      if (bareId && bareId.length >= 4) {
+        set.add(bareId);
+        if (type === 'device_credit') {
+          set.add('dc_' + bareId);
+          set.add('devcred_' + bareId);
+          set.add('devcred_dc_' + bareId);
+        } else if (type === 'credit') {
+          set.add('cred_' + bareId);
+          set.add('cred_cred_' + bareId);
+        }
       }
-      localStorage.setItem('spt_deleted_ids_' + type, JSON.stringify(Array.from(set)));
+      const arr = Array.from(set);
+      localStorage.setItem('spt_deleted_ids_' + type, JSON.stringify(arr));
       if (window.IDB && typeof IDB.save === 'function') {
-        IDB.save('spt_deleted_ids_' + type, Array.from(set)).catch(() => {});
+        IDB.save('spt_deleted_ids_' + type, arr).catch(() => {});
+      }
+      if (!skipCloud && type === 'device_credit') {
+        this._syncDeviceCreditTombstonesToCloud(arr).catch(() => {});
       }
     } catch (e) {
       console.warn('Error saving tombstone:', e);
     }
   },
 
+  async _syncDeviceCreditTombstonesToCloud(idsArray = null) {
+    if (!window.FS) return false;
+    try {
+      const localArr = Array.isArray(idsArray) ? idsArray : Array.from(this._getDeletedIdsSet('device_credit'));
+      if (localArr.length === 0) return true;
+      const ref = window.FS.collection('payment_tracker_updates').doc('_tombstones_device_credit');
+      if (typeof firebase !== 'undefined' && firebase.firestore && firebase.firestore.FieldValue && firebase.firestore.FieldValue.arrayUnion) {
+        await ref.set({
+          id: '_tombstones_device_credit',
+          docType: 'device_credit_tombstones',
+          ids: firebase.firestore.FieldValue.arrayUnion(...localArr.slice(-400)),
+          updatedAt: new Date().toISOString()
+        }, { merge: true });
+      } else {
+        await ref.set({
+          id: '_tombstones_device_credit',
+          docType: 'device_credit_tombstones',
+          ids: localArr,
+          updatedAt: new Date().toISOString()
+        }, { merge: true });
+      }
+      return true;
+    } catch (e) {
+      console.warn('Could not sync device credit tombstones to cloud:', e);
+      return false;
+    }
+  },
+
   _isIdDeleted(type, id) {
     if (!id) return false;
     const strId = String(id).trim();
+    if (!strId) return false;
     const set = this._getDeletedIdsSet(type);
     if (set.has(strId)) return true;
-    const bareId = strId.replace(/^(devcred_|cred_|dc_|shift_|exp_|repcred_)/, '');
-    if (set.has(bareId)) return true;
-    if (type === 'device_credit') {
-      if (set.has('dc_' + bareId) || set.has('devcred_' + bareId) || set.has('devcred_dc_' + bareId)) return true;
-    } else if (type === 'credit') {
-      if (set.has('cred_' + bareId) || set.has('cred_cred_' + bareId)) return true;
+    const bareId = strId.replace(/^(devcred_|cred_|dc_|shift_|exp_|repcred_)+/, '');
+    if (bareId && bareId.length >= 4) {
+      if (set.has(bareId)) return true;
+      if (type === 'device_credit') {
+        if (set.has('dc_' + bareId) || set.has('devcred_' + bareId) || set.has('devcred_dc_' + bareId)) return true;
+      } else if (type === 'credit') {
+        if (set.has('cred_' + bareId) || set.has('cred_cred_' + bareId)) return true;
+      }
     }
     return false;
+  },
+
+  // ---- Permanent Settled Lock Registry for Device Credits (Never Reverts!) ----
+  _getSettledDeviceCreditsMap() {
+    try {
+      const raw = localStorage.getItem('spt_settled_ids_device_credit');
+      const obj = raw ? JSON.parse(raw) : {};
+      return (obj && typeof obj === 'object' && !Array.isArray(obj)) ? obj : {};
+    } catch (e) {
+      return {};
+    }
+  },
+
+  _getSettledLockMeta(id) {
+    if (!id) return null;
+    const map = this._getSettledDeviceCreditsMap();
+    const strId = String(id).trim();
+    if (map[strId]) return map[strId];
+    const bareId = strId.replace(/^(devcred_|dc_)+/, '');
+    if (bareId && bareId.length >= 4) {
+      return map[bareId] || map['dc_' + bareId] || map['devcred_' + bareId] || null;
+    }
+    return null;
+  },
+
+  _isDeviceCreditSettledLocked(id) {
+    return !!this._getSettledLockMeta(id);
+  },
+
+  _saveSettledDeviceCreditLock(id, meta = {}, skipCloud = false) {
+    if (!id) return;
+    try {
+      const map = this._getSettledDeviceCreditsMap();
+      const strId = String(id).trim();
+      const entry = {
+        settledAt: meta.settledAt || new Date().toISOString(),
+        settledBy: meta.settledBy || meta.cashier || '',
+        note: meta.note || 'Full Settlement',
+        updatedAt: new Date().toISOString()
+      };
+      map[strId] = { ...(map[strId] || {}), ...entry };
+      const bareId = strId.replace(/^(devcred_|dc_)+/, '');
+      if (bareId && bareId.length >= 4) {
+        map[bareId] = { ...(map[bareId] || {}), ...entry };
+        map['dc_' + bareId] = { ...(map['dc_' + bareId] || {}), ...entry };
+      }
+      localStorage.setItem('spt_settled_ids_device_credit', JSON.stringify(map));
+      if (window.IDB && typeof IDB.save === 'function') {
+        IDB.save('spt_settled_ids_device_credit', map).catch(() => {});
+      }
+      if (!skipCloud) {
+        this._syncSettledDeviceCreditsToCloud(map).catch(() => {});
+      }
+    } catch (e) {
+      console.warn('Error saving settled device credit lock:', e);
+    }
+  },
+
+  async _syncSettledDeviceCreditsToCloud(locksMap = null) {
+    if (!window.FS) return false;
+    try {
+      const map = (locksMap && typeof locksMap === 'object') ? locksMap : this._getSettledDeviceCreditsMap();
+      if (Object.keys(map).length === 0) return true;
+      await window.FS.collection('payment_tracker_updates').doc('_settled_device_credits').set({
+        id: '_settled_device_credits',
+        docType: 'device_credit_settled_locks',
+        locks: map,
+        updatedAt: new Date().toISOString()
+      }, { merge: true });
+      return true;
+    } catch (e) {
+      console.warn('Could not sync settled locks to cloud:', e);
+      return false;
+    }
+  },
+
+  _applyDeviceCreditSettledInvariant(c) {
+    if (!c || !c.id) return c;
+    c.id = String(c.id).trim();
+    const lockMeta = this._getSettledLockMeta(c.id);
+    const totalPrice = parseFloat(c.totalPrice) || 0;
+    const bal = parseFloat(c.balanceDue);
+    const isZeroBal = (totalPrice > 0 && !isNaN(bal) && bal <= 0.01);
+    if (lockMeta || c.status === 'settled' || isZeroBal) {
+      c.status = 'settled';
+      c.balanceDue = 0;
+      c.settledAt = c.settledAt || (lockMeta && lockMeta.settledAt) || c.updatedAt || new Date().toISOString();
+    }
+    return c;
   },
 
   // ---- Initialize: load from IDB and seed memory cache ----
@@ -237,7 +364,9 @@ const DB = {
           });
 
           if (key === this.DEVICE_CREDITS_KEY) {
-            finalData = Array.from(itemMap.values()).filter(c => !c.deleted && !this._isIdDeleted('device_credit', c.id));
+            finalData = Array.from(itemMap.values())
+              .filter(c => c && !c.deleted && !this._isIdDeleted('device_credit', c.id))
+              .map(c => this._applyDeviceCreditSettledInvariant(c));
           } else if (key === this.CREDITS_KEY) {
             finalData = Array.from(itemMap.values()).filter(c => !c.deleted && !this._isIdDeleted('credit', c.id));
           } else {
@@ -246,14 +375,18 @@ const DB = {
         } else if (idbData && Array.isArray(idbData)) {
           finalData = idbData;
           if (key === this.DEVICE_CREDITS_KEY) {
-            finalData = finalData.filter(c => !c.deleted && !this._isIdDeleted('device_credit', c.id));
+            finalData = finalData
+              .filter(c => c && !c.deleted && !this._isIdDeleted('device_credit', c.id))
+              .map(c => this._applyDeviceCreditSettledInvariant(c));
           } else if (key === this.CREDITS_KEY) {
             finalData = finalData.filter(c => !c.deleted && !this._isIdDeleted('credit', c.id));
           }
         } else if (lsData && Array.isArray(lsData)) {
           finalData = lsData;
           if (key === this.DEVICE_CREDITS_KEY) {
-            finalData = finalData.filter(c => !c.deleted && !this._isIdDeleted('device_credit', c.id));
+            finalData = finalData
+              .filter(c => c && !c.deleted && !this._isIdDeleted('device_credit', c.id))
+              .map(c => this._applyDeviceCreditSettledInvariant(c));
           } else if (key === this.CREDITS_KEY) {
             finalData = finalData.filter(c => !c.deleted && !this._isIdDeleted('credit', c.id));
           }
@@ -276,6 +409,37 @@ const DB = {
         IDB.save(key, lsData).catch(() => {});
       }
     };
+
+    // Reconcile tombstone & settled lock registries from IDB BEFORE restoring device credits / credits
+    for (const delKey of ['spt_deleted_ids_device_credit', 'spt_deleted_ids_credit']) {
+      try {
+        const lsRaw = localStorage.getItem(delKey);
+        const lsArr = lsRaw ? JSON.parse(lsRaw) : [];
+        const idbArr = await IDB.load(delKey);
+        const mergedSet = new Set([
+          ...(Array.isArray(lsArr) ? lsArr : []),
+          ...(Array.isArray(idbArr) ? idbArr : [])
+        ].filter(x => x && String(x).trim().length >= 3));
+        if (mergedSet.size > 0) {
+          const finalArr = Array.from(mergedSet);
+          localStorage.setItem(delKey, JSON.stringify(finalArr));
+          IDB.save(delKey, finalArr).catch(() => {});
+        }
+      } catch (e) {}
+    }
+    try {
+      const lsSettledRaw = localStorage.getItem('spt_settled_ids_device_credit');
+      const lsSettled = lsSettledRaw ? JSON.parse(lsSettledRaw) : {};
+      const idbSettled = await IDB.load('spt_settled_ids_device_credit');
+      const mergedSettled = {
+        ...(idbSettled && typeof idbSettled === 'object' ? idbSettled : {}),
+        ...(lsSettled && typeof lsSettled === 'object' ? lsSettled : {})
+      };
+      if (Object.keys(mergedSettled).length > 0) {
+        localStorage.setItem('spt_settled_ids_device_credit', JSON.stringify(mergedSettled));
+        IDB.save('spt_settled_ids_device_credit', mergedSettled).catch(() => {});
+      }
+    } catch (e) {}
 
     await restoreKey(this.SHOPS_KEY);
     await restoreKey(this.UPDATES_KEY);
@@ -482,12 +646,28 @@ const DB = {
       const routerExpenses = [];
       const distributorTopups = [];
       const bankTransactions = [];
+      let tombstoneIdsFromCloud = [];
+      let settledLocksFromCloud = null;
 
       snapshot.forEach(doc => {
         const d = doc.data();
         if (!d) return;
 
         const docId = doc.id;
+        if (docId === '_tombstones_device_credit' || d.docType === 'device_credit_tombstones') {
+          if (Array.isArray(d.ids)) tombstoneIdsFromCloud = tombstoneIdsFromCloud.concat(d.ids);
+          return;
+        }
+        if (docId === '_settled_device_credits' || d.docType === 'device_credit_settled_locks') {
+          if (d.locks && typeof d.locks === 'object') {
+            settledLocksFromCloud = { ...(settledLocksFromCloud || {}), ...d.locks };
+          }
+          return;
+        }
+        if (d.docType === 'inventory_item' || docId.startsWith('inv_')) {
+          return;
+        }
+
         // Normalize ID if missing
         if (!d.id) {
           d.id = docId.replace(/^(devcred_|shift_|exp_|cred_|repcred_|routerexp_|topup_|btx_|emp_)/, '');
@@ -577,36 +757,56 @@ const DB = {
         this._dualSave(this.REP_CREDITS_KEY, merged);
       }
 
+      // Apply cloud tombstone & settled lock registries FIRST so purged/settled records never resurrect
+      if (tombstoneIdsFromCloud.length > 0) {
+        tombstoneIdsFromCloud.forEach(tid => {
+          if (tid) this._saveDeletedId('device_credit', tid, true);
+        });
+      }
+      if (settledLocksFromCloud) {
+        Object.entries(settledLocksFromCloud).forEach(([sid, meta]) => {
+          if (sid) this._saveSettledDeviceCreditLock(sid, meta || {}, true);
+        });
+      }
+
       // Merge and save device credits (100% quota safe, settlement-permanent & tombstone-protected)
-      if (devCredits.length > 0) {
+      if (devCredits.length > 0 || tombstoneIdsFromCloud.length > 0 || settledLocksFromCloud) {
         const currentDev = this.getDeviceCredits();
         const devMap = new Map();
         currentDev.forEach(c => {
-          if (!c.deleted && !this._isIdDeleted('device_credit', c.id)) {
-            devMap.set(c.id, c);
+          if (c && c.id && !c.deleted && !this._isIdDeleted('device_credit', c.id)) {
+            devMap.set(String(c.id).trim(), this._applyDeviceCreditSettledInvariant({ ...c }));
           }
         });
 
         devCredits.forEach(incoming => {
           if (!incoming || !incoming.id) return;
-          if (incoming.deleted || this._isIdDeleted('device_credit', incoming.id)) {
-            devMap.delete(incoming.id);
-            this._saveDeletedId('device_credit', incoming.id);
+          const incId = String(incoming.id).trim();
+          incoming.id = incId;
+          if (incoming.deleted || this._isIdDeleted('device_credit', incId)) {
+            devMap.delete(incId);
+            this._saveDeletedId('device_credit', incId, true);
+            // If an active non-tombstone copy came from cloud for a locally deleted ID, overwrite cloud with tombstone!
+            if (!incoming.deleted && window.FS) {
+              const tomb = { id: incId, deleted: true, deletedAt: new Date().toISOString(), docType: 'device_credit' };
+              window.FS.collection('payment_tracker_updates').doc('devcred_' + incId).set(tomb).catch(() => {});
+            }
             return;
           }
 
-          const local = devMap.get(incoming.id);
+          const local = devMap.get(incId);
           if (!local) {
-            if (incoming.status === 'settled' || (parseFloat(incoming.balanceDue) <= 0.01 && (parseFloat(incoming.totalPrice) || 0) > 0)) {
-              incoming.status = 'settled';
-              incoming.balanceDue = 0;
+            this._applyDeviceCreditSettledInvariant(incoming);
+            if (incoming.status === 'settled') {
+              this._saveSettledDeviceCreditLock(incId, { settledAt: incoming.settledAt }, true);
             }
-            devMap.set(incoming.id, incoming);
+            devMap.set(incId, incoming);
           } else {
-            // SETTLEMENT IS SACRED: Once settled locally or in cloud, it can NEVER revert to active
+            // SETTLEMENT IS SACRED: Once settled locally, in lock registry, or in cloud, it can NEVER revert to active
+            const isLockedSettled = this._isDeviceCreditSettledLocked(incId);
             const isLocalSettled = local.status === 'settled' || (parseFloat(local.balanceDue) <= 0.01 && (parseFloat(local.totalPrice) || 0) > 0);
             const isIncomingSettled = incoming.status === 'settled' || (parseFloat(incoming.balanceDue) <= 0.01 && (parseFloat(incoming.totalPrice) || 0) > 0);
-            const mustBeSettled = isLocalSettled || isIncomingSettled;
+            const mustBeSettled = isLockedSettled || isLocalSettled || isIncomingSettled;
 
             // Merge payments arrays deduplicating by payment id / date+amount
             const payMap = new Map();
@@ -623,6 +823,7 @@ const DB = {
             const localTime = new Date(local.settledAt || local.updatedAt || local.createdAt || local.agreementDate || 0).getTime();
             const incomingTime = new Date(incoming.settledAt || incoming.updatedAt || incoming.createdAt || incoming.agreementDate || 0).getTime();
             const base = localTime >= incomingTime ? { ...incoming, ...local } : { ...local, ...incoming };
+            base.id = incId;
             base.payments = mergedPayments;
 
             const totPrice = parseFloat(base.totalPrice) || 0;
@@ -634,6 +835,7 @@ const DB = {
               base.status = 'settled';
               base.balanceDue = 0;
               base.settledAt = local.settledAt || incoming.settledAt || base.updatedAt || new Date().toISOString();
+              this._saveSettledDeviceCreditLock(incId, { settledAt: base.settledAt }, true);
             } else {
               base.status = 'active';
               base.balanceDue = calcBalance;
@@ -651,11 +853,13 @@ const DB = {
               }
             });
 
-            devMap.set(incoming.id, base);
+            devMap.set(incId, base);
           }
         });
 
-        const mergedDev = Array.from(devMap.values()).filter(c => !c.deleted && !this._isIdDeleted('device_credit', c.id));
+        const mergedDev = Array.from(devMap.values())
+          .filter(c => c && !c.deleted && !this._isIdDeleted('device_credit', c.id))
+          .map(c => this._applyDeviceCreditSettledInvariant(c));
         mergedDev.sort((a, b) => new Date(b.createdAt || b.agreementDate) - new Date(a.createdAt || a.agreementDate));
         this._dualSave(this.DEVICE_CREDITS_KEY, mergedDev);
       }
@@ -3012,12 +3216,13 @@ const DB = {
   getDeviceCredits(shopId = null) {
     try {
       const all = this._getStorage(this.DEVICE_CREDITS_KEY, []);
-      const filtered = all.filter(c => c && !c.deleted && !this._isIdDeleted('device_credit', c.id)).map(c => {
+      const filtered = all.filter(c => c && c.id && !c.deleted && !this._isIdDeleted('device_credit', c.id)).map(c => {
         ['customerPhoto', 'devicePhoto', 'nicFrontPhoto', 'nicBackPhoto', 'signature', 'receiptPhoto'].forEach(p => {
           if (c[p] === '[stored_in_idb]' || (typeof c[p] === 'string' && c[p].includes('[stored_in_idb]'))) {
             c[p] = '';
           }
         });
+        this._applyDeviceCreditSettledInvariant(c);
         return c;
       });
       if (shopId && shopId !== 'all') {
@@ -3031,7 +3236,9 @@ const DB = {
   },
 
   saveDeviceCredits(credits) {
-    const clean = Array.isArray(credits) ? credits.filter(c => c && !c.deleted && !this._isIdDeleted('device_credit', c.id)) : [];
+    const clean = Array.isArray(credits)
+      ? credits.filter(c => c && c.id && !c.deleted && !this._isIdDeleted('device_credit', c.id)).map(c => this._applyDeviceCreditSettledInvariant(c))
+      : [];
     this._dualSave(this.DEVICE_CREDITS_KEY, clean);
 
     // Also persist individual valid photos to dedicated IDB keys for permanent recovery
@@ -3149,15 +3356,7 @@ const DB = {
     return newCredit;
   },
 
-  async syncDeviceCreditToCloud(id, creditRecord = null) {
-    if (!creditRecord) {
-      const credits = this.getDeviceCredits();
-      creditRecord = credits.find(c => c.id === id);
-    }
-    if (!creditRecord || !window.FS) return false;
-    const docId = id.startsWith('devcred_') ? id : ('devcred_' + id);
-
-    // Deep sanitize and omit placeholder '[stored_in_idb]' so cloud is never corrupted
+  _buildCloudDeviceCreditPayload(creditRecord) {
     const cleanRecord = JSON.parse(JSON.stringify(creditRecord));
     cleanRecord.docType = 'device_credit';
     ['customerPhoto', 'devicePhoto', 'nicFrontPhoto', 'nicBackPhoto', 'signature', 'receiptPhoto'].forEach(p => {
@@ -3165,25 +3364,98 @@ const DB = {
         delete cleanRecord[p];
       }
     });
+    // Guarantee Firestore 1MB doc limit NEVER blocks payment/settlement/status sync
+    const trimOrder = ['nicBackPhoto', 'nicFrontPhoto', 'devicePhoto', 'receiptPhoto', 'customerPhoto', 'signature'];
+    for (const prop of trimOrder) {
+      if (JSON.stringify(cleanRecord).length <= 850000) break;
+      if (cleanRecord[prop]) delete cleanRecord[prop];
+    }
+    return cleanRecord;
+  },
 
-    return await this._syncToFirebase('payment_tracker_updates', docId, cleanRecord);
+  async syncDeviceCreditToCloud(id, creditRecord = null) {
+    const strId = String(id || '').trim();
+    if (!strId || this._isIdDeleted('device_credit', strId)) return false;
+    if (!creditRecord) {
+      const credits = this.getDeviceCredits();
+      creditRecord = credits.find(c => c.id === strId);
+    }
+    if (!creditRecord || creditRecord.deleted || !window.FS) return false;
+    const docId = strId.startsWith('devcred_') ? strId : ('devcred_' + strId);
+    const cleanRecord = this._buildCloudDeviceCreditPayload(creditRecord);
+
+    const ok = await this._syncToFirebase('payment_tracker_updates', docId, cleanRecord);
+    if (strId.startsWith('dc_') && window.FS) {
+      // Also update raw dc_ variant if it exists so duplicate cloud docs never stay stale
+      window.FS.collection('payment_tracker_updates').doc(strId).get().then(snap => {
+        if (snap.exists) {
+          window.FS.collection('payment_tracker_updates').doc(strId).set(cleanRecord, { merge: true }).catch(() => {});
+        }
+      }).catch(() => {});
+    }
+    return ok;
   },
 
   async syncAllLocalDeviceCreditsToCloud() {
     if (!window.FS) return { count: 0, success: false };
+
+    // 1. Pull cloud tombstones & settled locks FIRST so this terminal NEVER resurrects deleted or overwrites settled loans
+    try {
+      const [tombSnap, settledSnap] = await Promise.all([
+        window.FS.collection('payment_tracker_updates').doc('_tombstones_device_credit').get().catch(() => null),
+        window.FS.collection('payment_tracker_updates').doc('_settled_device_credits').get().catch(() => null)
+      ]);
+      if (tombSnap && tombSnap.exists) {
+        const td = tombSnap.data();
+        if (td && Array.isArray(td.ids)) {
+          td.ids.forEach(tid => { if (tid) this._saveDeletedId('device_credit', tid, true); });
+        }
+      }
+      if (settledSnap && settledSnap.exists) {
+        const sd = settledSnap.data();
+        if (sd && sd.locks && typeof sd.locks === 'object') {
+          Object.entries(sd.locks).forEach(([sid, meta]) => {
+            if (sid) this._saveSettledDeviceCreditLock(sid, meta || {}, true);
+          });
+        }
+      }
+    } catch (e) {}
+
+    // Purge any newly-discovered tombstones locally & apply settled locks
     const local = this.getDeviceCredits();
+    this.saveDeviceCredits(local);
     if (!local || local.length === 0) return { count: 0, success: true };
 
     let uploaded = 0;
     for (const credit of local) {
       try {
-        const docId = credit.id.startsWith('devcred_') ? credit.id : ('devcred_' + credit.id);
-        const clean = { ...credit, docType: 'device_credit' };
-        ['customerPhoto', 'devicePhoto', 'nicFrontPhoto', 'nicBackPhoto', 'signature', 'receiptPhoto'].forEach(p => {
-          if (clean[p] === '[stored_in_idb]' || (typeof clean[p] === 'string' && clean[p].includes('[stored_in_idb]'))) {
-            delete clean[p];
+        const strId = String(credit.id || '').trim();
+        if (!strId || credit.deleted || this._isIdDeleted('device_credit', strId)) continue;
+
+        const docId = strId.startsWith('devcred_') ? strId : ('devcred_' + strId);
+        // Check remote doc before merging so a stale active terminal never overwrites a settled/deleted cloud record!
+        const remoteSnap = await window.FS.collection('payment_tracker_updates').doc(docId).get().catch(() => null);
+        if (remoteSnap && remoteSnap.exists) {
+          const remote = remoteSnap.data() || {};
+          if (remote.deleted) {
+            this._saveDeletedId('device_credit', strId, true);
+            continue;
           }
-        });
+          const remoteSettled = remote.status === 'settled' || (parseFloat(remote.balanceDue) <= 0.01 && (parseFloat(remote.totalPrice) || 0) > 0);
+          const localSettled = credit.status === 'settled' || (parseFloat(credit.balanceDue) <= 0.01 && (parseFloat(credit.totalPrice) || 0) > 0);
+          if (remoteSettled && !localSettled) {
+            // Remote is already settled while local wasn't — skip uploading local stale state!
+            this._saveSettledDeviceCreditLock(strId, { settledAt: remote.settledAt }, true);
+            continue;
+          }
+          const remoteTime = new Date(remote.settledAt || remote.updatedAt || remote.createdAt || 0).getTime();
+          const localTime = new Date(credit.settledAt || credit.updatedAt || credit.createdAt || 0).getTime();
+          if (remoteTime > localTime && !localSettled) {
+            continue;
+          }
+        }
+
+        const clean = this._buildCloudDeviceCreditPayload(credit);
         await window.FS.collection('payment_tracker_updates').doc(docId).set(clean, { merge: true });
         uploaded++;
       } catch (e) {
@@ -3269,21 +3541,23 @@ const DB = {
       credit.balanceDue = 0;
       credit.status = 'settled';
       credit.settledAt = new Date().toISOString();
+      this._saveSettledDeviceCreditLock(id, { settledAt: credit.settledAt, cashier: payment.cashier, note: payment.note }, false);
     }
     credit.updatedAt = new Date().toISOString();
 
     this.saveDeviceCredits(credits);
-    const syncDoc = { ...credit, docType: 'device_credit' };
+    const syncDoc = this._buildCloudDeviceCreditPayload(credit);
     this._syncToFirebase('payment_tracker_updates', 'devcred_' + id, syncDoc);
-    if (id.startsWith('dc_')) {
+    if (String(id).startsWith('dc_')) {
       this._syncToFirebase('payment_tracker_updates', id, syncDoc);
     }
     return credit;
   },
 
   settleDeviceCredit(id, paymentInfo = {}) {
+    const strId = String(id || '').trim();
     const credits = this.getDeviceCredits();
-    const credit = credits.find(c => c.id === id);
+    const credit = credits.find(c => c.id === strId);
     if (!credit) return null;
 
     const remaining = Math.max(0, parseFloat(credit.balanceDue) || 0);
@@ -3305,10 +3579,11 @@ const DB = {
 
     credit.balanceDue = 0;
     credit.status = 'settled';
-    credit.settledAt = new Date().toISOString();
+    credit.settledAt = credit.settledAt || new Date().toISOString();
     credit.updatedAt = new Date().toISOString();
 
-    // 1. Save locally with dual save
+    // 1. Lock settled state permanently (localStorage + IDB + Cloud registry) & save locally
+    this._saveSettledDeviceCreditLock(strId, { settledAt: credit.settledAt, cashier, note }, !!paymentInfo.skipCloudSync);
     this.saveDeviceCredits(credits);
 
     // 2. Put funds into cash drawer if destination is cash
@@ -3331,41 +3606,58 @@ const DB = {
       }
     }
 
-    // 3. Immediately sync to cloud across all ID variants to permanently overwrite any un-settled doc
-    const cleanRecord = { ...credit, docType: 'device_credit' };
-    this._syncToFirebase('payment_tracker_updates', 'devcred_' + id, cleanRecord);
-    if (id.startsWith('dc_')) {
-      this._syncToFirebase('payment_tracker_updates', id, cleanRecord);
+    // 3. Immediately sync to cloud (unless caller awaits syncDeviceCreditToCloud explicitly)
+    if (!paymentInfo.skipCloudSync) {
+      const cleanRecord = this._buildCloudDeviceCreditPayload(credit);
+      this._syncToFirebase('payment_tracker_updates', 'devcred_' + strId, cleanRecord);
+      if (strId.startsWith('dc_')) {
+        this._syncToFirebase('payment_tracker_updates', strId, cleanRecord);
+      }
     }
 
     return credit;
   },
 
-  deleteDeviceCredit(id) {
-    // 1. Blacklist ID in tombstone store so it can never be resurrected
-    this._saveDeletedId('device_credit', id);
+  async deleteDeviceCredit(id) {
+    const strId = String(id || '').trim();
+    if (!strId) return false;
 
-    // 2. Filter local array
+    // 1. Blacklist ID in permanent local + IDB tombstone store
+    this._saveDeletedId('device_credit', strId, true);
+
+    // 2. Filter local array cleanly and persist
     const credits = this.getDeviceCredits();
-    const filtered = credits.filter(c => c.id !== id && !this._isIdDeleted('device_credit', c.id));
+    const filtered = credits.filter(c => c && c.id !== strId && !this._isIdDeleted('device_credit', c.id));
     this.saveDeviceCredits(filtered);
 
-    // 3. Mark tombstone in Firestore (soft delete) so all peers immediately purge it
+    // 3. Write permanent Cloud soft-delete tombstone (DO NOT hard-delete the tombstone itself so peer terminals never resurrect it!)
+    const bareDev = strId.replace(/^(devcred_|dc_)+/, '');
     const tombstone = {
-      id: id,
+      id: strId,
       deleted: true,
       deletedAt: new Date().toISOString(),
       docType: 'device_credit'
     };
-    this._syncToFirebase('payment_tracker_updates', 'devcred_' + id, tombstone);
 
-    // 4. Hard delete all docId variants from Firestore
-    this._deleteFromFirebase('payment_tracker_updates', 'devcred_' + id);
-    this._deleteFromFirebase('payment_tracker_updates', id);
-    const bareDev = id.replace(/^dc_/, '');
-    this._deleteFromFirebase('payment_tracker_updates', 'devcred_dc_' + bareDev);
-    this._deleteFromFirebase('payment_tracker_updates', 'dc_' + bareDev);
+    const ops = [this._syncDeviceCreditTombstonesToCloud()];
+    if (window.FS) {
+      // Overwrite canonical doc with tiny { deleted: true } tombstone (merge: false strips old fields cleanly)
+      ops.push(
+        window.FS.collection('payment_tracker_updates').doc('devcred_' + strId).set(tombstone).catch(() => {})
+      );
+      if (bareDev && bareDev.length >= 4 && ('devcred_dc_' + bareDev) !== ('devcred_' + strId)) {
+        ops.push(window.FS.collection('payment_tracker_updates').doc('devcred_dc_' + bareDev).set(tombstone).catch(() => {}));
+      }
+      // Remove any legacy duplicate raw docId variants cleanly
+      if (strId !== 'devcred_' + strId) {
+        ops.push(window.FS.collection('payment_tracker_updates').doc(strId).delete().catch(() => {}));
+      }
+      if (bareDev && bareDev.length >= 4 && ('dc_' + bareDev) !== strId && ('dc_' + bareDev) !== ('devcred_' + strId)) {
+        ops.push(window.FS.collection('payment_tracker_updates').doc('dc_' + bareDev).delete().catch(() => {}));
+      }
+    }
 
+    await Promise.allSettled(ops);
     return true;
   },
 

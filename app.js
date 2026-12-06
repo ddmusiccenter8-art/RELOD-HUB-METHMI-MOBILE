@@ -25,7 +25,7 @@ const App = {
   currentDenoms: null,
   lastReloadDenominations: null,
 
-  // V69.0 True Double-Track Credit Accounting (Receivables, Rep Payables & Net Capital Engine)
+  // V70.0 Permanent Tombstones, Locked Settlements, Instant Auto-Refresh & Per-File Delete Admin PIN
   branchCashierLocked: false,
   lockedBranchId: null,
   pendingBranchSlug: null,
@@ -109,14 +109,14 @@ const App = {
   },
 
   checkVersionUpdate() {
-    const CURRENT_VERSION = '69.0';
+    const CURRENT_VERSION = '70.0';
     try {
       const lastVersion = this.safeLsGet('spt_app_version');
       if (lastVersion !== CURRENT_VERSION) {
         this.safeLsSet('spt_app_version', CURRENT_VERSION);
         if (lastVersion && 'caches' in window) {
           caches.keys().then(keys => {
-            return Promise.all(keys.filter(k => k !== 'shop-tracker-v69.0').map(k => caches.delete(k)));
+            return Promise.all(keys.filter(k => k !== 'shop-tracker-v70.0').map(k => caches.delete(k)));
           });
         }
       }
@@ -136,7 +136,7 @@ const App = {
           await reg.unregister();
         }
       }
-      this.safeLsSet('spt_app_version', '69.0');
+      this.safeLsSet('spt_app_version', '70.0');
     } catch (e) {
       console.warn('Cache clear error:', e);
     }
@@ -5542,16 +5542,17 @@ const App = {
   },
 
   promptDeleteRepCredit(id) {
+    const isSi = I18N.currentLang === 'si';
     this.showAdminPasswordModal(() => {
       DB.deleteRepCredit(id);
-      this.showToast(I18N.currentLang === 'si' ? 'රෙෆ් ණය වාර්තාව මකා දමන ලදී' : 'Rep credit deleted', 'success');
+      this.showToast(isSi ? 'රෙෆ් ණය වාර්තාව මකා දමන ලදී' : 'Rep credit deleted', 'success');
       this.updateTopBarBadges();
       if (this.currentPage === 'credits') {
         this.renderCreditsTable();
       } else {
         this.renderDashboard();
       }
-    });
+    }, isSi ? '🔐 මකා දැමීම සඳහා Admin PIN ඇතුළත් කරන්න' : '🔐 Enter Admin PIN to Delete', { forcePin: true, grantSession: false });
   },
 
   promptSettleCredit(creditId) {
@@ -6212,9 +6213,9 @@ Thank you! - ${shopName}`;
   },
 
   promptDeleteCredit(creditId) {
+    const isSi = I18N.currentLang === 'si';
     this.showAdminPasswordModal(() => {
       const targetCredit = DB.getCredits(null, true).find(c => c.id === creditId);
-      const isSi = I18N.currentLang === 'si';
       this.runModalActionWithFeedback({
         modalTitle: isSi ? '🗑️ ණය වාර්තාව මකා දැමීම' : '🗑️ Deleting Credit Record',
         loadingIcon: '🗑️',
@@ -6246,27 +6247,29 @@ Thank you! - ${shopName}`;
           </div>
         `
       });
-    });
+    }, isSi ? '🔐 ණය වාර්තාව මකා දැමීම (Admin PIN)' : '🔐 Enter Admin PIN to Delete Credit', { forcePin: true, grantSession: false });
   },
 
   promptDeleteRouterExpense(id) {
+    const isSi = I18N.currentLang === 'si';
     this.showAdminPasswordModal(() => {
       DB.deleteRouterExpense(id);
-      this.showToast(I18N.currentLang === 'si' ? 'Router expense deleted (මකා දැමුවා)' : 'Router expense deleted', 'success');
+      this.showToast(isSi ? 'Router expense deleted (මකා දැමුවා)' : 'Router expense deleted', 'success');
       this.renderCreditsPage();
       this.refreshPage(this.currentPage);
       this.updateDashboardShiftStatusBanner();
-    });
+    }, isSi ? '🔐 මකා දැමීම සඳහා Admin PIN ඇතුළත් කරන්න' : '🔐 Enter Admin PIN to Delete', { forcePin: true, grantSession: false });
   },
 
   promptDeleteDistributorTopup(id) {
+    const isSi = I18N.currentLang === 'si';
     this.showAdminPasswordModal(() => {
       DB.deleteDistributorTopup(id);
-      this.showToast(I18N.currentLang === 'si' ? 'Distributor top-up deleted (මකා දැමුවා)' : 'Distributor top-up deleted', 'success');
+      this.showToast(isSi ? 'Distributor top-up deleted (මකා දැමුවා)' : 'Distributor top-up deleted', 'success');
       this.renderCreditsPage();
       this.refreshPage(this.currentPage);
       this.updateDashboardShiftStatusBanner();
-    });
+    }, isSi ? '🔐 මකා දැමීම සඳහා Admin PIN ඇතුළත් කරන්න' : '🔐 Enter Admin PIN to Delete', { forcePin: true, grantSession: false });
   },
 
   // ================================================================
@@ -6348,21 +6351,26 @@ Thank you! - ${shopName}`;
     }
   },
 
-  showAdminPasswordModal(onSuccess, title = null) {
+  showAdminPasswordModal(onSuccess, title = null, options = {}) {
     const isSi = I18N.currentLang === 'si';
-    const adminPin = DB.getAdminPin ? DB.getAdminPin() : '1234';
+    const opts = (options && typeof options === 'object') ? options : {};
+    const forcePin = !!opts.forcePin;
+    const grantSession = (opts.grantSession !== false);
 
-    if (this.isAdminSessionActive()) {
+    if (!forcePin && this.isAdminSessionActive()) {
       if (typeof onSuccess === 'function') onSuccess();
       return;
     }
 
     const modalTitle = title || (isSi ? '🔐 Admin PIN අංකය ඇතුළත් කරන්න' : '🔐 Enter Admin PIN');
+    const modalSubtitle = opts.subtitle || (forcePin
+      ? (isSi ? 'සෑම ෆයිල් එකක්ම මකා දැමීමට Admin PIN අංකය වෙන වෙනම ඇතුළත් කළ යුතුය:' : 'Per-file authorization required. Enter 4-Digit Admin PIN to delete this file:')
+      : (isSi ? 'පැරණි දත්ත ආරක්ෂා කර ඇති බැවින් මෙම ක්‍රියාව සඳහා Admin PIN අංකය ඇතුළත් කරන්න:' : 'Enter 4-Digit Admin PIN to confirm this protected action:'));
 
     const pinPadHtml = `
       <div style="text-align:center; padding:6px 0;">
-        <div style="font-size:0.88rem; color:var(--text-secondary); margin-bottom:14px;">
-          ${isSi ? 'පැරණි දත්ත ආරක්ෂා කර ඇති බැවින් මෙම ක්‍රියාව සඳහා Admin PIN අංකය ඇතුළත් කරන්න:' : 'Enter 4-Digit Admin PIN to confirm this protected action:'}
+        <div style="font-size:0.88rem; color:var(--text-secondary); margin-bottom:14px; line-height:1.5;">
+          ${modalSubtitle}
         </div>
 
         <!-- PIN Dots Display -->
@@ -6395,6 +6403,7 @@ Thank you! - ${shopName}`;
     `;
 
     this._currentPinCallback = onSuccess;
+    this._currentPinGrantSession = grantSession;
     this._currentPinEntered = '';
 
     this.showModal(
@@ -6467,13 +6476,17 @@ Thank you! - ${shopName}`;
     const isSi = I18N.currentLang === 'si';
     const adminPin = DB.getAdminPin ? DB.getAdminPin() : '1234';
     if (this._currentPinEntered === adminPin) {
-      // 30-minute unlocked admin session
-      this.adminSessionExpires = Date.now() + 30 * 60 * 1000;
+      if (this._currentPinGrantSession !== false) {
+        // 30-minute unlocked admin session (only when explicitly granting session)
+        this.adminSessionExpires = Date.now() + 30 * 60 * 1000;
+      }
       this.closeModal();
       this.updateAdminSecurityUI();
       this.showToast(isSi ? '✅ Admin PIN තහවුරු විය!' : '✅ Admin PIN Verified!', 'success');
       if (typeof this._currentPinCallback === 'function') {
-        this._currentPinCallback();
+        const cb = this._currentPinCallback;
+        this._currentPinCallback = null;
+        cb();
       }
     } else {
       const err = document.getElementById('pinErrorMsg');
@@ -8221,13 +8234,14 @@ setShiftViewMode(mode) {
     }
   },
 
-    promptDeleteShift(shiftId) {
+  promptDeleteShift(shiftId) {
+    const isSi = I18N.currentLang === 'si';
     this.showAdminPasswordModal(() => {
       DB.deleteShift(shiftId);
-      this.showToast(I18N.currentLang === 'si' ? '✅ ශිෆ්ට් සටහන සාර්ථකව මකා දමන ලදී' : '✅ Shift record deleted', 'info');
+      this.showToast(isSi ? '✅ ශිෆ්ට් සටහන සාර්ථකව මකා දමන ලදී' : '✅ Shift record deleted', 'info');
       this.renderShiftsPage();
       this.renderDashboard();
-    });
+    }, isSi ? '🔐 මකා දැමීම සඳහා Admin PIN ඇතුළත් කරන්න' : '🔐 Enter Admin PIN to Delete', { forcePin: true, grantSession: false });
   },
 
   shareShiftViaWhatsApp(shiftId) {
@@ -8961,7 +8975,7 @@ setShiftViewMode(mode) {
       } else {
         this.refreshPage(this.currentPage);
       }
-    });
+    }, isSi ? '🔐 මකා දැමීම සඳහා Admin PIN ඇතුළත් කරන්න' : '🔐 Enter Admin PIN to Delete', { forcePin: true, grantSession: false });
   },
 
   // ================================================================
@@ -9200,7 +9214,7 @@ setShiftViewMode(mode) {
       DB.deleteExpense(id);
       this.renderShiftsPage();
       this.showToast(isSi ? 'වියදම මකා දමන ලදී' : 'Expense deleted', 'success');
-    });
+    }, isSi ? '🔐 මකා දැමීම සඳහා Admin PIN ඇතුළත් කරන්න' : '🔐 Enter Admin PIN to Delete', { forcePin: true, grantSession: false });
   },
 
   showAddExpenseModal(returnToShiftModal = false) {
@@ -9934,6 +9948,18 @@ setShiftViewMode(mode) {
     this.renderDeviceCreditsPage();
   },
 
+  resetDeviceCreditFilters() {
+    this.devCreditActiveFilter = 'all';
+    const searchInp = document.getElementById('devCreditSearchInput');
+    if (searchInp) searchInp.value = '';
+    const tabs = document.querySelectorAll('#devCreditFilterTabs .tab-pill');
+    tabs.forEach(btn => {
+      if (btn.getAttribute('data-filter') === 'all') btn.classList.add('active');
+      else btn.classList.remove('active');
+    });
+    this.renderDeviceCreditsPage();
+  },
+
   renderDeviceCreditsPage() {
     // Populate Device Credit shop filter dropdown
     const shopFilterEl = document.getElementById('devCreditShopFilter');
@@ -10049,18 +10075,28 @@ setShiftViewMode(mode) {
     if (!container) return;
 
     if (credits.length === 0) {
+      const hasAnyAgreements = stats.totalAgreements > 0;
       container.innerHTML = `
         <div class="empty-state card" style="padding:40px 20px; text-align:center;">
           <div style="font-size:3rem; margin-bottom:12px;">📱</div>
           <div style="font-size:1.1rem; font-weight:700; color:var(--text-primary); margin-bottom:6px;">
-            ${searchVal ? (I18N.currentLang === 'si' ? 'ගැලපෙන ණය ගිවිසුම් හමුනොවීය' : 'No matching device agreements found') : (I18N.currentLang === 'si' ? 'තවම කෙටි කාලීන දුරකථන ණය ගිවිසුම් නොමැත' : 'No device credit agreements recorded yet')}
+            ${(searchVal || hasAnyAgreements) ? (I18N.currentLang === 'si' ? 'මෙම කොටසේ ගැලපෙන ගිවිසුම් නොමැත' : 'No matching device agreements in this view') : (I18N.currentLang === 'si' ? 'තවම කෙටි කාලීන දුරකථන ණය ගිවිසුම් නොමැත' : 'No device credit agreements recorded yet')}
           </div>
           <div style="font-size:0.85rem; color:var(--text-secondary); margin-bottom:18px;">
-            ${I18N.currentLang === 'si' ? 'පාරිභෝගිකයින්ට කෙටි කාලීන ණයට දුන් දුරකථන සටහන් කිරීමට පහත බොත්තම ඔබන්න' : 'Click the button below to record an in-house mobile loan agreement'}
+            ${hasAnyAgreements
+              ? (I18N.currentLang === 'si' ? `සියලු ගිවිසුම් ${stats.totalAgreements} ක් පද්ධතියේ ඇත. සියල්ල බැලීමට පහත බොත්තම ඔබන්න.` : `${stats.totalAgreements} agreement(s) exist in total. Click below to view all agreements.`)
+              : (I18N.currentLang === 'si' ? 'පාරිභෝගිකයින්ට කෙටි කාලීන ණයට දුන් දුරකථන සටහන් කිරීමට පහත බොත්තම ඔබන්න' : 'Click the button below to record an in-house mobile loan agreement')}
           </div>
-          <button type="button" class="btn btn-primary" onclick="App.showAddDeviceCreditModal()">
-            <span>📱</span> <span>${I18N.t('btn_add_device_credit') || '+ New Device Credit Agreement'}</span>
-          </button>
+          <div style="display:flex; gap:10px; justify-content:center; flex-wrap:wrap;">
+            ${hasAnyAgreements ? `
+              <button type="button" class="btn btn-primary" onclick="App.resetDeviceCreditFilters()">
+                <span>🔄</span> <span>${I18N.currentLang === 'si' ? `සියලුම ගිවිසුම් පෙන්වන්න (${stats.totalAgreements})` : `Show All Agreements (${stats.totalAgreements})`}</span>
+              </button>
+            ` : ''}
+            <button type="button" class="btn ${hasAnyAgreements ? 'btn-ghost' : 'btn-primary'}" onclick="App.showAddDeviceCreditModal()">
+              <span>📱</span> <span>${I18N.t('btn_add_device_credit') || '+ New Device Credit Agreement'}</span>
+            </button>
+          </div>
         </div>
       `;
       return;
@@ -10068,8 +10104,11 @@ setShiftViewMode(mode) {
 
     let cardsHtml = '';
     credits.forEach(c => {
+      try {
       const foundShop = allShopsList.find(s => s.id === c.shopId);
       const branchName = foundShop ? foundShop.name : (c.shopName || (allShopsList.length > 0 ? allShopsList[0].name : 'Main Shop'));
+      const safeNameJs = String(c.customerName || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+      const safeImeiJs = String(c.imeiNumber || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
       const isSettled = c.balanceDue <= 0.01 || c.status === 'settled';
       const isDueToday = !isSettled && c.dueDate === today;
       const isOverdue = !isSettled && c.dueDate && c.dueDate < today;
@@ -10118,7 +10157,7 @@ setShiftViewMode(mode) {
           <div style="position:relative; width:48px; height:48px; flex-shrink:0;">
             <img src="${c.customerPhoto}" alt="${c.customerName}" 
                  style="width:48px; height:48px; border-radius:50%; object-fit:cover; border:2.5px solid var(--accent-gold); cursor:pointer; box-shadow:0 3px 10px rgba(0,0,0,0.35); display:block;" 
-                 onclick="App.openImageZoomModal('${c.customerPhoto}', '${c.customerName}')"
+                 onclick="App.openImageZoomModal('${c.customerPhoto}', '${safeNameJs}')"
                  onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
             <div style="display:none; width:48px; height:48px; border-radius:50%; background:rgba(245,158,11,0.15); border:2.5px solid rgba(245,158,11,0.4); align-items:center; justify-content:center; font-weight:800; color:var(--accent-gold); font-size:1.1rem; cursor:pointer;"
                  onclick="App.triggerQuickCustomerPhotoUpload('${c.id}')" title="Click to upload customer photo">
@@ -10183,7 +10222,7 @@ setShiftViewMode(mode) {
               </div>
               <div style="font-size:0.82rem; font-family:monospace; color:var(--accent-gold); margin-top:3px; display:flex; align-items:center; gap:6px;">
                 <span>IMEI: <strong>${c.imeiNumber || 'N/A'}</strong></span>
-                ${c.imeiNumber ? `<button type="button" class="btn btn-xs btn-ghost" onclick="navigator.clipboard.writeText('${c.imeiNumber}'); App.showToast('IMEI Copied', 'info');" title="Copy IMEI" style="padding:1px 5px; font-size:0.7rem;">📋</button>` : ''}
+                ${c.imeiNumber ? `<button type="button" class="btn btn-xs btn-ghost" onclick="navigator.clipboard.writeText('${safeImeiJs}'); App.showToast('IMEI Copied', 'info');" title="Copy IMEI" style="padding:1px 5px; font-size:0.7rem;">📋</button>` : ''}
               </div>
             </div>
 
@@ -10252,6 +10291,9 @@ setShiftViewMode(mode) {
           </div>
         </div>
       `;
+      } catch (cardErr) {
+        console.warn('Error rendering device credit card:', c?.id, cardErr);
+      }
     });
 
     container.innerHTML = cardsHtml;
@@ -11307,12 +11349,16 @@ setShiftViewMode(mode) {
           date,
           cashier,
           destination: { type: destType },
-          note
+          note,
+          skipCloudSync: true
         });
 
         try {
           await Promise.race([
-            DB.syncDeviceCreditToCloud(creditId, updated),
+            Promise.all([
+              DB.syncDeviceCreditToCloud(creditId, updated),
+              DB._syncSettledDeviceCreditsToCloud ? DB._syncSettledDeviceCreditsToCloud() : Promise.resolve(true)
+            ]),
             new Promise(resolve => setTimeout(resolve, 3500))
           ]);
         } catch (e) {
@@ -11320,7 +11366,7 @@ setShiftViewMode(mode) {
         }
 
         this.updateTopBarBadges();
-        if (this.currentPage === 'device-credits') this.renderDeviceCreditsPage();
+        this.renderDeviceCreditsPage();
         if (this.currentPage === 'dashboard') this.renderDashboard();
         this.updateDashboardShiftStatusBanner();
         return updated;
@@ -11460,7 +11506,12 @@ setShiftViewMode(mode) {
     try {
       await Promise.all([
         Promise.race([
-          DB.syncDeviceCreditToCloud(creditId, updated),
+          Promise.all([
+            DB.syncDeviceCreditToCloud(creditId, updated),
+            (updated && updated.status === 'settled' && DB._syncSettledDeviceCreditsToCloud)
+              ? DB._syncSettledDeviceCreditsToCloud()
+              : Promise.resolve(true)
+          ]),
           new Promise(resolve => setTimeout(resolve, 3500))
         ]),
         delayPromise
@@ -13470,61 +13521,96 @@ setShiftViewMode(mode) {
   },
 
   promptDeleteDeviceCredit(creditId) {
-    this.showAdminPasswordModal(() => {
-      const targetCredit = DB.getDeviceCredits().find(c => c.id === creditId);
-      const isSi = I18N.currentLang === 'si';
+    const targetCredit = DB.getDeviceCredits().find(c => c.id === creditId);
+    const isSi = I18N.currentLang === 'si';
+    const fileLabel = targetCredit
+      ? `<strong>${targetCredit.customerName || 'Customer'}</strong> (${targetCredit.phoneModel || 'Device'})`
+      : (isSi ? 'තෝරාගත් ගිවිසුම' : 'Selected Agreement');
 
-      this.runModalActionWithFeedback({
-        modalTitle: isSi ? '🗑️ දුරකථන ණය ගිවිසුම මකා දැමීම' : '🗑️ Deleting Agreement',
-        loadingIcon: '🗑️',
-        accentColor: '#ef4444',
-        loadingTitle: isSi ? 'ගිවිසුම මකා දමමින් Cloud වෙතින් ඉවත් කෙරේ...' : 'Deleting Agreement & Restoring Stock...',
-        loadingSubtitle: isSi
-          ? `<strong>${targetCredit?.customerName || 'Customer'}</strong> (${targetCredit?.phoneModel || 'Device'}) ගේ ගිවිසුම ස්ථිරව ඉවත් කෙරේ...`
-          : `Removing agreement for <strong>${targetCredit?.customerName || 'Customer'}</strong> across all devices...`,
-        loadingStep: isSi ? '☁️ Cloud සමමුහුර්තකරණය හා තොග යාවත්කාලීන කිරීම...' : '☁️ Syncing deletion & updating stock...',
-        executeFn: async () => {
-          // Restore linked inventory item back to in_stock
-          const allInv = DB.getInventory(null);
-          const linkedInv = allInv.find(i => i.deviceCreditId === creditId);
-          if (linkedInv) {
-            DB.updateInventoryItemStatus(linkedInv.id, 'in_stock', { deviceCreditId: null, soldDate: null });
-          }
+    this.showAdminPasswordModal(
+      () => {
+        this.runModalActionWithFeedback({
+          modalTitle: isSi ? '🗑️ දුරකථන ණය ගිවිසුම මකා දැමීම' : '🗑️ Deleting Agreement',
+          loadingIcon: '🗑️',
+          accentColor: '#ef4444',
+          loadingTitle: isSi ? 'ගිවිසුම මකා දමමින් Cloud වෙතින් ඉවත් කෙරේ...' : 'Deleting Agreement & Restoring Stock...',
+          loadingSubtitle: isSi
+            ? `${fileLabel} ගේ ගිවිසුම ස්ථිරව ඉවත් කෙරේ...`
+            : `Removing agreement for ${fileLabel} across all devices...`,
+          loadingStep: isSi ? '☁️ Cloud සමමුහුර්තකරණය හා ලැයිස්තුව යාවත්කාලීන කිරීම...' : '☁️ Syncing deletion & refreshing list...',
+          executeFn: async () => {
+            try {
+              // Restore linked inventory item back to in_stock
+              const allInv = DB.getInventory(null);
+              const linkedInv = allInv.find(i => i.deviceCreditId === creditId);
+              if (linkedInv) {
+                DB.updateInventoryItemStatus(linkedInv.id, 'in_stock', { deviceCreditId: null, soldDate: null });
+              }
 
-          DB.deleteDeviceCredit(creditId);
-          this.updateTopBarBadges();
-          this.renderDeviceCreditsPage();
-          this.refreshPage(this.currentPage);
-          this.updateDashboardShiftStatusBanner();
-        },
-        renderSuccessHtml: () => `
-          <div style="text-align:center; padding:28px 16px;">
-            <div style="font-size:3.5rem; margin-bottom:12px; animation: scalePop 0.4s ease-out;">✅</div>
-            <h3 style="font-size:1.3rem; font-weight:800; color:var(--accent-green); margin-bottom:8px;">
-              ${isSi ? 'ගිවිසුම සාර්ථකව මකා දමා අවසන්!' : 'Agreement Successfully Deleted!'}
-            </h3>
-            <p style="font-size:0.88rem; color:var(--text-secondary); margin-bottom:20px;">
-              ${isSi ? 'මෙම ගිවිසුම Database සහ Cloud වෙතින් ස්ථිරවම ඉවත් වූ අතර, අදාළ දුරකථන තොගය යළි සක්‍රිය විය.' : 'Permanently removed from Database & Cloud, and stock restored.'}
-            </p>
-            ${targetCredit ? `
-              <div style="background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.1); border-radius:var(--radius-sm); padding:12px 16px; max-width:340px; margin:0 auto 22px auto; text-align:left; font-size:0.85rem;">
-                <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
-                  <span style="color:var(--text-muted);">${isSi ? 'පාරිභෝගිකයා:' : 'Customer:'}</span>
-                  <strong>${targetCredit.customerName}</strong>
+              await Promise.race([
+                DB.deleteDeviceCredit(creditId),
+                new Promise(resolve => setTimeout(resolve, 3500))
+              ]);
+            } finally {
+              this.updateTopBarBadges();
+              // Ensure page auto-replaces immediately with remaining agreements without requiring Ctrl+F5
+              const statsAfter = DB.getDeviceCreditStats(this.isBranchCashier() ? this.lockedBranchId : (this.devCreditShopFilter === 'all' ? null : this.devCreditShopFilter));
+              const searchValAfter = document.getElementById('devCreditSearchInput')?.value?.trim();
+              if (statsAfter.totalAgreements > 0 && searchValAfter) {
+                const remainingMatch = DB.getDeviceCredits().filter(c =>
+                  (c.customerName && c.customerName.toLowerCase().includes(searchValAfter.toLowerCase())) ||
+                  (c.imeiNumber && c.imeiNumber.toLowerCase().includes(searchValAfter.toLowerCase()))
+                );
+                if (remainingMatch.length === 0) {
+                  const inp = document.getElementById('devCreditSearchInput');
+                  if (inp) inp.value = '';
+                }
+              }
+              if (this.devCreditActiveFilter === 'settled' && statsAfter.settledCount === 0 && statsAfter.totalAgreements > 0) {
+                this.resetDeviceCreditFilters();
+              } else {
+                this.renderDeviceCreditsPage();
+              }
+              this.updateDashboardShiftStatusBanner();
+            }
+          },
+          renderSuccessHtml: () => `
+            <div style="text-align:center; padding:28px 16px;">
+              <div style="font-size:3.5rem; margin-bottom:12px; animation: scalePop 0.4s ease-out;">✅</div>
+              <h3 style="font-size:1.3rem; font-weight:800; color:var(--accent-green); margin-bottom:8px;">
+                ${isSi ? 'ගිවිසුම සාර්ථකව මකා දමා අවසන්!' : 'Agreement Successfully Deleted!'}
+              </h3>
+              <p style="font-size:0.88rem; color:var(--text-secondary); margin-bottom:20px;">
+                ${isSi ? 'මෙම ගිවිසුම Database සහ Cloud වෙතින් ස්ථිරවම ඉවත් වූ අතර ලැයිස්තුව ස්වයංක්‍රීයව යාවත්කාලීන විය.' : 'Permanently removed from Database & Cloud. List automatically updated.'}
+              </p>
+              ${targetCredit ? `
+                <div style="background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.1); border-radius:var(--radius-sm); padding:12px 16px; max-width:340px; margin:0 auto 22px auto; text-align:left; font-size:0.85rem;">
+                  <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+                    <span style="color:var(--text-muted);">${isSi ? 'පාරිභෝගිකයා:' : 'Customer:'}</span>
+                    <strong>${targetCredit.customerName}</strong>
+                  </div>
+                  <div style="display:flex; justify-content:space-between;">
+                    <span style="color:var(--text-muted);">${isSi ? 'දුරකථනය:' : 'Device:'}</span>
+                    <span>${targetCredit.phoneModel || 'Mobile Device'}</span>
+                  </div>
                 </div>
-                <div style="display:flex; justify-content:space-between;">
-                  <span style="color:var(--text-muted);">${isSi ? 'දුරකථනය:' : 'Device:'}</span>
-                  <span>${targetCredit.phoneModel || 'Mobile Device'}</span>
-                </div>
-              </div>
-            ` : ''}
-            <button type="button" class="btn btn-primary" onclick="App.closeModal(); App.renderDeviceCreditsPage();" style="font-weight:800; padding:10px 26px; font-size:0.95rem;">
-              🚀 ${isSi ? 'සම්පූර්ණයි (Done)' : 'Done'}
-            </button>
-          </div>
-        `
-      });
-    });
+              ` : ''}
+              <button type="button" class="btn btn-primary" onclick="App.closeModal(); App.renderDeviceCreditsPage();" style="font-weight:800; padding:10px 26px; font-size:0.95rem;">
+                🚀 ${isSi ? 'සම්පූර්ණයි (Done)' : 'Done'}
+              </button>
+            </div>
+          `
+        });
+      },
+      isSi ? '🔐 ෆයිල් එක මකා දැමීමට Admin PIN ඇතුළත් කරන්න' : '🔐 Enter Admin PIN to Delete File',
+      {
+        forcePin: true,
+        grantSession: false,
+        subtitle: isSi
+          ? `${fileLabel} මකා දැමීම සඳහා Admin PIN අංකය ඇතුළත් කරන්න (සෑම ෆයිල් එකකටම වෙනම PIN අවශ්‍ය වේ):`
+          : `Per-file Admin PIN required to delete ${fileLabel}:`
+      }
+    );
   },
 
   // ==========================================
@@ -13984,13 +14070,14 @@ setShiftViewMode(mode) {
   },
 
   promptDeleteStockItem(itemId) {
+    const isSi = I18N.currentLang === 'si';
     this.showAdminPasswordModal(() => {
       DB.deleteInventoryItem(itemId);
-      this.showToast(I18N.currentLang === 'si' ? 'භාණ්ඩය තොගයෙන් මකා දමන ලදී' : 'Stock item deleted', 'success');
+      this.showToast(isSi ? 'භාණ්ඩය තොගයෙන් මකා දමන ලදී' : 'Stock item deleted', 'success');
       if (this.currentPage === 'inventory') {
         this.renderInventoryPage();
       }
-    });
+    }, isSi ? '🔐 තොග භාණ්ඩය මකා දැමීම (Admin PIN)' : '🔐 Enter Admin PIN to Delete Stock Item', { forcePin: true, grantSession: false });
   },
 
   markStockItemSold(itemId) {
