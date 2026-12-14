@@ -1,12 +1,12 @@
-const CACHE_NAME = 'shop-tracker-v73.0';
+const CACHE_NAME = 'shop-tracker-v74.0';
 const ASSETS = [
   './',
   './index.html',
-  './style.css?v=73.0',
-  './app.js?v=73.0',
-  './data.js?v=73.0',
-  './i18n.js?v=73.0',
-  './firebase-init.js?v=73.0',
+  './style.css?v=74.0',
+  './app.js?v=74.0',
+  './data.js?v=74.0',
+  './i18n.js?v=74.0',
+  './firebase-init.js?v=74.0',
   './manifest.json',
   './icon.png',
   'https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js',

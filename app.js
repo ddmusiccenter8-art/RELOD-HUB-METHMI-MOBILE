@@ -109,14 +109,14 @@ const App = {
   },
 
   checkVersionUpdate() {
-    const CURRENT_VERSION = '73.0';
+    const CURRENT_VERSION = '74.0';
     try {
       const lastVersion = this.safeLsGet('spt_app_version');
       if (lastVersion !== CURRENT_VERSION) {
         this.safeLsSet('spt_app_version', CURRENT_VERSION);
         if (lastVersion && 'caches' in window) {
           caches.keys().then(keys => {
-            return Promise.all(keys.filter(k => k !== 'shop-tracker-v73.0').map(k => caches.delete(k)));
+            return Promise.all(keys.filter(k => k !== 'shop-tracker-v74.0').map(k => caches.delete(k)));
           });
         }
       }
@@ -136,7 +136,7 @@ const App = {
           await reg.unregister();
         }
       }
-      this.safeLsSet('spt_app_version', '73.0');
+      this.safeLsSet('spt_app_version', '74.0');
     } catch (e) {
       console.warn('Cache clear error:', e);
     }
@@ -13630,6 +13630,7 @@ setShiftViewMode(mode) {
           facingMode: { ideal: 'environment' },
           width: { ideal: 1920, min: 1280 },
           height: { ideal: 1080, min: 720 },
+          aspectRatio: { ideal: 16 / 9 }, // v74: landscape picture
           advanced: [
             { focusMode: 'continuous' },
             { exposureMode: 'continuous' }
@@ -13639,7 +13640,7 @@ setShiftViewMode(mode) {
 
       const attempts = [
         constraints,
-        { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } },
+        { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 }, aspectRatio: { ideal: 16 / 9 } } },
         { video: { facingMode: 'environment' } },
         { video: true }
       ];
@@ -13947,6 +13948,18 @@ setShiftViewMode(mode) {
     ctx.drawImage(video, 0, 0, w, h);
     const data = ctx.getImageData(0, 0, w, h).data;
     const grey = (x, y) => { const i = (y * w + x) * 4; return (data[i] * 3 + data[i + 1] * 6 + data[i + 2]) / 10; };
+    // v74: the wide (landscape) box shows only the middle of a tall phone picture -> read what is visible
+    let y0 = 0, y1 = h, x0 = 0, x1 = w;
+    const box = document.getElementById('scannerVideoContainer');
+    if (box) {
+      const br = box.getBoundingClientRect();
+      if (br.width > 0 && br.height > 0) {
+        const boxAR = br.width / br.height, vidAR = w / h;
+        if (vidAR < boxAR) { const vis = w / boxAR; y0 = Math.max(0, Math.round((h - vis) / 2)); y1 = Math.min(h, Math.round(y0 + vis)); }
+        else if (vidAR > boxAR) { const vis = h * boxAR; x0 = Math.max(0, Math.round((w - vis) / 2)); x1 = Math.min(w, Math.round(x0 + vis)); }
+      }
+    }
+    const vh2 = y1 - y0, vw2 = x1 - x0;
     const results = [];
     const take = (line, pos) => {
       this._c128ScanLine(line).forEach(t => results.push({ text: t, pos }));
@@ -13955,16 +13968,16 @@ setShiftViewMode(mode) {
     };
     const LINES = 28;
     for (let k = 0; k < LINES; k++) {
-      const y = Math.round(h * (0.12 + 0.76 * k / (LINES - 1)));
-      const line = new Float32Array(w);
-      for (let x = 0; x < w; x++) line[x] = (grey(x, Math.max(0, y - 1)) + grey(x, y) + grey(x, Math.min(h - 1, y + 1))) / 3;
-      take(line, y / h);
+      const y = Math.round(y0 + vh2 * (0.08 + 0.84 * k / (LINES - 1)));
+      const line = new Float32Array(vw2);
+      for (let x = x0; x < x1; x++) line[x - x0] = (grey(x, Math.max(0, y - 1)) + grey(x, y) + grey(x, Math.min(h - 1, y + 1))) / 3;
+      take(line, (y - y0) / vh2);
     }
     for (let k = 0; k < 14; k++) {
-      const x = Math.round(w * (0.15 + 0.7 * k / 13));
-      const line = new Float32Array(h);
-      for (let y = 0; y < h; y++) line[y] = (grey(Math.max(0, x - 1), y) + grey(x, y) + grey(Math.min(w - 1, x + 1), y)) / 3;
-      take(line, 1 + x / w); // vertical lines sort after horizontal ones
+      const x = Math.round(x0 + vw2 * (0.1 + 0.8 * k / 13));
+      const line = new Float32Array(vh2);
+      for (let y = y0; y < y1; y++) line[y - y0] = (grey(Math.max(0, x - 1), y) + grey(x, y) + grey(Math.min(w - 1, x + 1), y)) / 3;
+      take(line, 1 + (x - x0) / vw2); // vertical lines sort after horizontal ones
     }
     return results;
   },
