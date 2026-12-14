@@ -3202,3 +3202,93 @@ select option {
   transform: translateY(-1px);
   filter: brightness(1.15);
 }
+
+/* ================================================================
+   v73: RESPONSIVE HARDENING — iPhone, Android, tablet, laptop, desktop
+   ================================================================ */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+img, video, canvas, svg { max-width: 100%; }
+/* a flex child may not push the page wider than the screen (iPad landscape overflow) */
+.main-content { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.page, .card, .summary-grid, .page-header { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.page-header { flex-wrap: wrap; gap: 10px; }
+.page-header .header-actions { flex-wrap: wrap; max-width: 100%; }
+.summary-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
+/* long words / IMEIs / emails never break the layout */
+.card, .modal-body, .sub-modal-body { overflow-wrap: anywhere; }
+/* wide tables scroll inside their card instead of stretching the page */
+.card table, .modal-body table { max-width: 100%; }
+.table-scroll, .card > table { display: block; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+/* modals follow the real visible height (iOS Safari address bar) */
+.modal, .sub-modal { max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px); }
+.modal-body, #modalBody, #subModalBody { overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+.modal-overlay, .sub-modal-overlay {
+  padding-left: max(8px, env(safe-area-inset-left, 0px));
+  padding-right: max(8px, env(safe-area-inset-right, 0px));
+}
+
+/* Touch screens: 16px inputs stop iPhone from zooming in on every field; bigger tap targets */
+@media (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea { font-size: 16px !important; }
+  .btn, button { min-height: 38px; }
+  .btn-xs { min-height: 30px; }
+}
+
+/* Phones & small tablets */
+@media (max-width: 768px) {
+  /* Quick Shop Actions only on the Dashboard (it filled the first screen of every page) */
+  body:not([data-page="dashboard"]) #topQuickActionCard { display: none !important; }
+  #topQuickActionCard { padding: 12px !important; margin-bottom: 14px !important; }
+  #topQuickActionCard > div:first-child { flex-wrap: wrap; gap: 8px; }
+  #topQuickActionCard > div:first-child > div:last-child > span:last-child { display: none; }
+  #topQuickActionCard > div:last-child {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px !important;
+  }
+  #topQuickActionCard > div:last-child > button {
+    width: 100%; margin-left: 0 !important; justify-content: center;
+    padding: 9px 6px !important; font-size: 0.78rem !important; line-height: 1.2; text-align: center;
+    white-space: normal;
+  }
+  #topQuickActionCard.qa-collapsed > div:last-child { display: none !important; }
+  #topQuickActionCard > div:first-child { cursor: pointer; }
+  .page-header h1 { font-size: 1.25rem; }
+  .page-header .header-actions > * { flex: 1 1 auto; }
+  .modal { width: 100%; padding: 16px 14px; border-radius: 18px; }
+  .sub-modal { width: 100%; }
+}
+
+/* Very small phones (iPhone SE / small Android) */
+@media (max-width: 380px) {
+  .modal { padding: 14px 10px; }
+  .page-header h1 { font-size: 1.1rem; }
+  .summary-grid { gap: 10px; }
+}
+
+/* Phones turned sideways: low height */
+@media (max-height: 500px) and (orientation: landscape) {
+  .modal, .sub-modal { max-height: calc(100dvh - 8px); }
+  .modal-overlay, .sub-modal-overlay { align-items: flex-start; padding-top: 4px; }
+}
+
+/* Tablets (iPad portrait/landscape) */
+@media (min-width: 769px) and (max-width: 1200px) {
+  .main-content { padding: 20px; }
+  .modal { max-width: min(680px, 94vw); }
+}
+
+/* Big screens: keep content readable instead of stretching across 1920px+ */
+@media (min-width: 1600px) {
+  .main-content > .page, #topQuickActionCard { max-width: 1500px; margin-left: auto; margin-right: auto; }
+}
+
+/* v73: small tablets (iPad mini portrait, big Android tabs): two summary cards per row instead of one long column */
+@media (min-width: 560px) and (max-width: 768px) {
+  .summary-grid { grid-template-columns: 1fr 1fr !important; }
+  .form-row { grid-template-columns: 1fr 1fr; }
+}
+
+/* v73: scanner manual-entry row never squeezes the Apply button */
+#manualImeiInput { flex: 1 1 auto; min-width: 0; }
+#manualImeiInput + .btn, #manualImeiInput ~ button { white-space: nowrap; flex: 0 0 auto; }

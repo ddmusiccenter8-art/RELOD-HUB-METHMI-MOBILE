@@ -13,6 +13,9 @@
   
   <!-- PWA Manifest -->
   <link rel="manifest" href="manifest.json">
+  <!-- v73: home-screen icon for iPhone/iPad and browser tab icon -->
+  <link rel="apple-touch-icon" href="icon.png">
+  <link rel="icon" type="image/png" href="icon.png">
   <meta name="theme-color" content="#1a1c23">
   
   <!-- Preconnect and Fast Font Loading -->
@@ -22,9 +25,9 @@
   <link rel="preconnect" href="https://cdn.jsdelivr.net">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Noto+Sans+Sinhala:wght@300;400;500;600;700&display=swap" rel="stylesheet">
   
-  <link rel="stylesheet" href="style.css?v=70.0">
+  <link rel="stylesheet" href="style.css?v=73.0">
 </head>
-<body>
+<body data-page="dashboard">
 
   <!-- Mobile Hamburger -->
   <button class="hamburger" id="hamburgerBtn" aria-label="Menu">☰</button>
@@ -1305,31 +1308,37 @@
   <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-firestore.js"></script>
   
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <script src="i18n.js?v=70.0"></script>
-  <script src="firebase-init.js?v=70.0"></script>
-  <script src="data.js?v=70.0"></script>
-  <script src="app.js?v=70.0"></script>
+  <script src="i18n.js?v=73.0"></script>
+  <script src="firebase-init.js?v=73.0"></script>
+  <script src="data.js?v=73.0"></script>
+  <script src="app.js?v=73.0"></script>
   
   <!-- Register Service Worker -->
   <script>
     if ('serviceWorker' in navigator) {
       let refreshing = false;
+      // v72: never reload the app while staff are filling a form (modal open) — wait until it is closed
+      window.__safeReload = () => {
+        const busy = () => document.querySelector('#modalOverlay.active, #subModalOverlay.active');
+        if (!busy()) { window.location.reload(); return; }
+        const t = setInterval(() => { if (!busy()) { clearInterval(t); window.location.reload(); } }, 2000);
+      };
       navigator.serviceWorker.addEventListener('controllerchange', () => {
         if (!refreshing) {
           refreshing = true;
-          window.location.reload();
+          window.__safeReload();
         }
       });
 
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('sw.js?v=70.0').then(reg => {
+        navigator.serviceWorker.register('sw.js?v=73.0').then(reg => {
           reg.update();
           reg.addEventListener('updatefound', () => {
             const newWorker = reg.installing;
             if (newWorker) {
               newWorker.addEventListener('statechange', () => {
                 if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
-                  window.location.reload();
+                  window.__safeReload();
                 }
               });
             }

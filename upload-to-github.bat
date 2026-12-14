@@ -11,6 +11,8 @@ set "GIT_CMD=C:\Users\methm\.gemini\antigravity\scratch\git\cmd\git.exe"
 if not exist "%GIT_CMD%" set "GIT_CMD=git"
 
 echo [1/3] Adding modified files...
+REM v72: never publish customer photo backups to the public website
+"%GIT_CMD%" rm --cached --ignore-unmatch -q recovered_customer_photos_backup.json >nul 2>&1
 "%GIT_CMD%" add .
 
 echo [2/3] Committing changes...

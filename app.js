@@ -109,14 +109,14 @@ const App = {
   },
 
   checkVersionUpdate() {
-    const CURRENT_VERSION = '70.0';
+    const CURRENT_VERSION = '73.0';
     try {
       const lastVersion = this.safeLsGet('spt_app_version');
       if (lastVersion !== CURRENT_VERSION) {
         this.safeLsSet('spt_app_version', CURRENT_VERSION);
         if (lastVersion && 'caches' in window) {
           caches.keys().then(keys => {
-            return Promise.all(keys.filter(k => k !== 'shop-tracker-v70.0').map(k => caches.delete(k)));
+            return Promise.all(keys.filter(k => k !== 'shop-tracker-v73.0').map(k => caches.delete(k)));
           });
         }
       }
@@ -136,7 +136,7 @@ const App = {
           await reg.unregister();
         }
       }
-      this.safeLsSet('spt_app_version', '70.0');
+      this.safeLsSet('spt_app_version', '73.0');
     } catch (e) {
       console.warn('Cache clear error:', e);
     }
@@ -1005,6 +1005,7 @@ const App = {
   },
 
   closeModal() {
+    if (this.scannerStream && !this._scannerStacked && this.stopImeiCamera) this.stopImeiCamera();
     document.getElementById('modalOverlay').classList.remove('active');
     const actionsEl = document.getElementById('modalActions');
     if (actionsEl) actionsEl.style.display = 'flex';
@@ -1109,6 +1110,11 @@ const App = {
     if (overlay) {
       overlay.classList.remove('active');
     }
+    // v72: closing the scanner with ✕ must also switch the camera off
+    if (this._scannerStacked) {
+      this._scannerStacked = false;
+      if (this.stopImeiCamera) this.stopImeiCamera();
+    }
   },
 
   // ---- Navigation ----
@@ -1154,12 +1160,30 @@ const App = {
     }
   },
 
+  // v73: on phones the Quick Actions card can be folded by tapping its title (remembered)
+  _setupQuickActionsCollapse() {
+    const card = document.getElementById('topQuickActionCard');
+    if (!card || card._qaWired) return;
+    card._qaWired = true;
+    const head = card.firstElementChild;
+    try { if (localStorage.getItem('spt_qa_collapsed') === '1') card.classList.add('qa-collapsed'); } catch (e) {}
+    if (head) head.addEventListener('click', (e) => {
+      if (window.innerWidth > 768) return;
+      if (e.target.closest('#adminRoleSecurityPill')) return;
+      card.classList.toggle('qa-collapsed');
+      try { localStorage.setItem('spt_qa_collapsed', card.classList.contains('qa-collapsed') ? '1' : '0'); } catch (err) {}
+    });
+  },
+
   navigateTo(page) {
     if (page === 'shops' && this.isBranchCashier()) {
       this.showToast(I18N.currentLang === 'si' ? '🔒 සාප්පු කළමනාකරණය Super Admin ට පමණි' : '🔒 Shop management is restricted to Super Admin', 'warning');
       page = 'dashboard';
     }
     this.currentPage = page;
+    this._setupQuickActionsCollapse();
+    // v73: lets the stylesheet adapt per page (e.g. phones show Quick Actions on the Dashboard only)
+    try { document.body.dataset.page = page; } catch (e) {}
     const currentHash = (window.location.hash || '').replace('#', '').split('?')[0];
     if (currentHash !== page && !window.location.hash.includes('sign')) {
       try {
@@ -1530,6 +1554,23 @@ const App = {
       typeEl.textContent = type === 'profit' ? (I18N.currentLang === 'si' ? '✅ PROFIT (ලාභ)' : '✅ PROFIT') : type === 'loss' ? (I18N.currentLang === 'si' ? '❌ LOSS (අලාභ)' : '❌ LOSS') : '➖ NO CHANGE';
       typeEl.style.color = type === 'profit' ? 'var(--accent-green)' : type === 'loss' ? 'var(--accent-red)' : 'var(--text-muted)';
     }
+    // v72: show the router expense of the period on its own line
+    let expEl = document.getElementById('dashPeriodRouterExp');
+    if (!expEl && typeEl.parentNode) {
+      expEl = document.createElement('div');
+      expEl.id = 'dashPeriodRouterExp';
+      expEl.style.cssText = 'font-size:0.78rem; color:var(--text-secondary); margin-top:6px; line-height:1.5;';
+      typeEl.parentNode.insertBefore(expEl, typeEl.nextSibling);
+    }
+    if (expEl) {
+      const r = (stats && stats.routerExpense) || 0;
+      const o = (stats && stats.otherExpenses) || 0;
+      expEl.innerHTML = (r > 0 || o > 0)
+        ? `🔄 Reload ලාභය (වියදම්වලට පෙර): <strong>${(stats.tradingResult || 0) >= 0 ? '+' : ''}${DB.formatCurrency(stats.tradingResult || 0)}</strong>` +
+          (r > 0 ? `<br>📡 Router වියදම: <strong style="color:var(--accent-gold);">-${DB.formatCurrency(r)}</strong>` : '') +
+          (o > 0 ? `<br>🧾 වෙනත් වියදම්: <strong>-${DB.formatCurrency(o)}</strong>` : '')
+        : '';
+    }
   },
 
   // ================================================================
@@ -1800,8 +1841,12 @@ const App = {
     const prevUpdate = DB.getLastUpdateBefore(lastUpdate.shopId, lastUpdate.timestamp);
     const prev = DB.extractValues(prevUpdate);
 
-    const hasAdj = comp && comp.adjustments && (comp.adjustments.credits > 0 || comp.adjustments.routers > 0 || comp.adjustments.topups > 0);
-    const adjNet = hasAdj ? (comp.adjustments.credits + comp.adjustments.routers - comp.adjustments.topups) : 0;
+    const adj = (comp && comp.adjustments) || {};
+    const routerExp = parseFloat(adj.routerExpense) || 0;
+    const ownerW = parseFloat(adj.ownerWithdrawals) || 0;
+    const otherExp = parseFloat(adj.otherExpenses) || 0;
+    const hasAdj = comp && comp.adjustments && (Math.abs(adj.credits || 0) > 0.009 || adj.topups > 0 || ownerW > 0 || routerExp > 0);
+    const adjNet = hasAdj ? ((adj.credits || 0) + ownerW - (adj.topups || 0)) : 0;
 
     const rows = [
       {
@@ -1830,16 +1875,16 @@ const App = {
       }
     ];
 
-    if (hasAdj) {
+    if (hasAdj && (Math.abs(adj.credits || 0) > 0.009 || (adj.topups || 0) > 0 || ownerW > 0)) {
       rows.push({
         icon: '⚖️',
-        name: `${I18N.t('comp_track_adj') || 'Shift Adjustments'} (Credits + Routers - Topups)`,
+        name: `${I18N.t('comp_track_adj') || 'Shift Adjustments'} (Credits - Topups)`,
         curr: adjNet,
         prev: 0,
         diff: adjNet,
         type: adjNet > 0 ? 'profit' : adjNet < 0 ? 'loss' : 'neutral',
         isAdj: true,
-        breakdown: `Credits: +${DB.formatCurrency(comp.adjustments.credits)} | Routers: +${DB.formatCurrency(comp.adjustments.routers)} | Top-ups: -${DB.formatCurrency(comp.adjustments.topups)}`
+        breakdown: `Credits (net): ${(adj.credits || 0) >= 0 ? '+' : ''}${DB.formatCurrency(adj.credits || 0)} | Top-ups/Inflows: -${DB.formatCurrency(adj.topups || 0)}${ownerW > 0 ? ` | 👤 Owner Drawing (අලාභයක් නොවේ): +${DB.formatCurrency(ownerW)}` : ''}`
       });
     }
 
@@ -1854,11 +1899,34 @@ const App = {
     });
 
     if (hasAdj) {
+      if (routerExp > 0 || otherExp > 0) {
+        // v72: Router reload shown as an EXPENSE (not an unexplained loss)
+        const trading = comp && !comp.isFirst ? (comp.tradingResult !== undefined ? comp.tradingResult : comp.overall.diff + routerExp + otherExp) : 0;
+        rows.push({
+          icon: '🔄',
+          name: 'Reload ව්‍යාපාර ලාභය (වියදම්වලට පෙර) / Reload Result before Expenses',
+          curr: trading, prev: 0, diff: trading,
+          type: trading > 0 ? 'profit' : trading < 0 ? 'loss' : 'neutral',
+          isAdj: true
+        });
+        if (routerExp > 0) rows.push({
+          icon: '📡',
+          name: 'Router වියදම / Router Expense',
+          curr: -routerExp, prev: 0, diff: -routerExp,
+          type: 'neutral', isAdj: true
+        });
+        if (otherExp > 0) rows.push({
+          icon: '🧾',
+          name: 'වෙනත් වියදම් (Reload ශේෂයෙන්) / Other Expenses',
+          curr: -otherExp, prev: 0, diff: -otherExp,
+          type: 'neutral', isAdj: true
+        });
+      }
       rows.push({
         icon: '📈',
-        name: I18N.t('comp_operating_pl') || 'True Operating Profit / Loss (Adjusted)',
-        curr: curr.totalCapital + comp.adjustments.credits + comp.adjustments.routers,
-        prev: prevUpdate ? (prev.totalCapital + comp.adjustments.topups) : 0,
+        name: (routerExp > 0 || otherExp > 0) ? 'ශුද්ධ ලාභය (වියදම්වලින් පසු) / Net Profit after Expenses' : (I18N.t('comp_operating_pl') || 'True Operating Profit / Loss (Adjusted)'),
+        curr: curr.totalCapital + (adj.credits || 0) + ownerW,
+        prev: prevUpdate ? (prev.totalCapital + (adj.topups || 0)) : 0,
         diff: comp && !comp.isFirst ? comp.overall.diff : 0,
         type: comp && !comp.isFirst ? comp.overall.type : 'neutral',
         isTotal: true
@@ -2374,6 +2442,10 @@ const App = {
     select.addEventListener('change', () => this.calculateLiveBalances());
 
     // Check and render Rep Credits alert banner
+    // v71: `shopId` was never defined here -> ReferenceError on every new bank row,
+    // which stopped the rest of the Update form from rendering (rep-credit banner, live totals)
+    const shopSel = document.getElementById('updateShopSelect');
+    const shopId = (shopSel && shopSel.value) ? shopSel.value : DB.getActiveShopId();
     const repStats = DB.getRepCreditsStats ? DB.getRepCreditsStats(shopId) : { totalPending: 0 };
     const repBanner = document.getElementById('reloadRepCreditBanner');
     if (repBanner) {
@@ -2597,7 +2669,8 @@ const App = {
         const newShopId = e.target.value;
         if (newShopId) {
           DB.setActiveShop(newShopId);
-          this.updateShopSelectorUI();
+          // v71: updateShopSelectorUI() did not exist -> TypeError, the form never refreshed
+          if (typeof this.refreshShopSelector === 'function') this.refreshShopSelector();
           this.renderUpdateForm();
         }
       });
@@ -2780,7 +2853,7 @@ const App = {
       topupsTotal += parseFloat(inp.value) || 0;
     });
 
-    const shiftAdjNet = creditsTotal + routersTotal - topupsTotal;
+    const shiftAdjNet = creditsTotal - topupsTotal; // v72: router = expense (shown on its own line)
     const liveAdjTotalEl = document.getElementById('liveAdjTotal');
     if (liveAdjTotalEl) {
       const sign = shiftAdjNet >= 0 ? '+' : '';
@@ -2789,7 +2862,7 @@ const App = {
     }
     const liveAdjBreakdownEl = document.getElementById('liveAdjBreakdown');
     if (liveAdjBreakdownEl) {
-      liveAdjBreakdownEl.textContent = `Credits (+): ${DB.formatCurrency(creditsTotal)} | Routers (+): ${DB.formatCurrency(routersTotal)} | Top-ups (-): ${DB.formatCurrency(topupsTotal)}`;
+      liveAdjBreakdownEl.textContent = `Credits (+): ${DB.formatCurrency(creditsTotal)} | Top-ups (-): ${DB.formatCurrency(topupsTotal)} | 📡 Router Expense (වියදම): ${DB.formatCurrency(routersTotal)}`;
     }
 
     const shopSelectEl = document.getElementById('updateShopSelect');
@@ -2862,7 +2935,15 @@ const App = {
     const cashFlowDiff = totalCashInDrawer - (prevVals.totalCash || 0);
     const physicalDiff = physicalCapital - prevVals.totalCapital;
     const prevNetBase = prevVals.hasCreditSnapshot ? prevVals.netCapital : prevVals.totalCapital;
-    const adjustedDiff = (netCapital + creditsTotal + routersTotal) - (prevNetBase + topupsTotal);
+    // v71: same ledger engine as the saved result, so the preview matches what gets saved
+    // v72: router reload is an EXPENSE -> profit after router expense
+    let adjustedDiff = (netCapital + creditsTotal) - (prevNetBase + topupsTotal);
+    let previewRouterExp = routersTotal;
+    let previewTrading = adjustedDiff + routersTotal;
+    if (!this.editingUpdateId && DB.previewOverallDiff) {
+      const pv = DB.previewOverallDiff(shopId, physicalCapital, creditsTotal, routersTotal, topupsTotal);
+      if (pv) { adjustedDiff = pv.diff; previewRouterExp = pv.routerExpense; previewTrading = pv.tradingResult; }
+    }
 
     const formatBadge = (diff) => {
       const type = diff > 0 ? 'profit' : diff < 0 ? 'loss' : 'neutral';
@@ -2960,6 +3041,10 @@ const App = {
               <div style="font-size:0.75rem; color:var(--text-secondary); margin-top:2px;">
                 Net Capital: <strong>${DB.formatCurrency(netCapital)}</strong> (Gross: ${DB.formatCurrency(grossCapital)})
               </div>
+              ${previewRouterExp > 0 ? `<div style="font-size:0.75rem; color:var(--text-secondary); margin-top:4px; border-top:1px dashed var(--border-glass); padding-top:4px;">
+                🔄 Reload ලාභය: <strong>${previewTrading >= 0 ? '+' : ''}${DB.formatCurrency(previewTrading)}</strong><br>
+                📡 Router වියදම (Expense): <strong style="color:var(--accent-gold);">-${DB.formatCurrency(previewRouterExp)}</strong>
+              </div>` : ''}
             </div>
           </div>
         </div>
@@ -3387,6 +3472,14 @@ const App = {
       msg += `• 🏦 Bank Track Margin: ${bDiff >= 0 ? '+' : ''}${DB.formatCurrency(bDiff)}\n`;
       msg += `• 💵 Cash Drawer Flow: ${cDiff >= 0 ? '+' : ''}${DB.formatCurrency(cDiff)}\n`;
 
+      const rExp = parseFloat(comp.adjustments?.routerExpense) || 0;
+      const oExp = parseFloat(comp.adjustments?.otherExpenses) || 0;
+      if (rExp > 0 || oExp > 0) {
+        const tr = comp.tradingResult !== undefined ? comp.tradingResult : oDiff + rExp + oExp;
+        msg += `• 🔄 Reload ලාභය (වියදම්වලට පෙර): ${tr >= 0 ? '+' : ''}${DB.formatCurrency(tr)}\n`;
+        if (rExp > 0) msg += `• 📡 Router වියදම (Expense): -${DB.formatCurrency(rExp)}\n`;
+        if (oExp > 0) msg += `• 🧾 වෙනත් වියදම්: -${DB.formatCurrency(oExp)}\n`;
+      }
       if (oType === 'profit') {
         msg += `👉 *NET OPERATING PROFIT: +${DB.formatCurrency(oDiff)}* ✅\n`;
       } else if (oType === 'loss') {
@@ -3396,7 +3489,7 @@ const App = {
       }
 
       if (u.adjustments && (u.adjustments.creditsTotal > 0 || u.adjustments.routersTotal > 0 || u.adjustments.topupsTotal > 0)) {
-        msg += `⚖️ *Adjustments:* Credits +${DB.formatCurrency(u.adjustments.creditsTotal || 0)} | Routers +${DB.formatCurrency(u.adjustments.routersTotal || 0)} | Top-ups -${DB.formatCurrency(u.adjustments.topupsTotal || 0)}\n`;
+        msg += `⚖️ *Adjustments:* Credits +${DB.formatCurrency(u.adjustments.creditsTotal || 0)} | Top-ups -${DB.formatCurrency(u.adjustments.topupsTotal || 0)} | 📡 Router Expense ${DB.formatCurrency(u.adjustments.routersTotal || 0)}\n`;
       }
     } else {
       msg += `📌 *Status:* First Opening Capital Recorded\n`;
@@ -3904,12 +3997,13 @@ const App = {
           <div style="display:flex; justify-content:space-between; align-items:center;">
             <span style="font-weight:700;">⚖️ ${I18N.currentLang === 'si' ? 'Shift Adjustments (ගැලපීම්)' : 'Shift Adjustments'}</span>
             <span style="font-weight:800; color:var(--accent-gold); font-size:1.05rem;">
-              ${(u.adjustments.creditsTotal + u.adjustments.routersTotal - u.adjustments.topupsTotal) >= 0 ? '+' : ''}${DB.formatCurrency(u.adjustments.creditsTotal + u.adjustments.routersTotal - u.adjustments.topupsTotal)}
+              ${((u.adjustments.creditsTotal || 0) - (u.adjustments.topupsTotal || 0)) >= 0 ? '+' : ''}${DB.formatCurrency((u.adjustments.creditsTotal || 0) - (u.adjustments.topupsTotal || 0))}
             </span>
           </div>
           <div style="font-size:0.8rem; color:var(--text-muted); margin-top:4px;">
-            Credits (+): ${DB.formatCurrency(u.adjustments.creditsTotal)} | Routers (+): ${DB.formatCurrency(u.adjustments.routersTotal)} | Top-ups (-): ${DB.formatCurrency(u.adjustments.topupsTotal)}
+            Credits (+): ${DB.formatCurrency(u.adjustments.creditsTotal || 0)} | Top-ups (-): ${DB.formatCurrency(u.adjustments.topupsTotal || 0)}
           </div>
+          ${(u.adjustments.routersTotal || 0) > 0 ? `<div style="font-size:0.8rem; margin-top:4px; color:var(--accent-gold); font-weight:700;">📡 Router වියදම (Expense): -${DB.formatCurrency(u.adjustments.routersTotal)}</div>` : ''}
         </div>
         ` : ''}
       </div>
@@ -4012,7 +4106,8 @@ const App = {
         { text: 'OK', class: 'btn-primary', onClick: () => {
             const pwd = document.getElementById('adminPwdInput').value;
             const cleanedPwd = pwd ? pwd.trim() : '';
-            if (cleanedPwd === '1234') {
+            // v71: use the Admin PIN set in the app (was hard-coded '1234')
+            if (cleanedPwd === (DB.getAdminPin ? DB.getAdminPin() : '1234')) {
               this.closeModal();
               this.startEditingUpdate(updateId);
             } else {
@@ -4515,7 +4610,7 @@ const App = {
         {
           text: I18N.currentLang === 'si' ? '🗑️ මකන්න' : '🗑️ Delete', class: 'btn-danger', onClick: () => {
             const pwd = document.getElementById('adminPasswordInput').value;
-            if (pwd !== '1234') {
+            if ((pwd || '').trim() !== (DB.getAdminPin ? DB.getAdminPin() : '1234')) {
               this.showToast(I18N.currentLang === 'si' ? '❌ මුරපදය වැරදියි!' : '❌ Incorrect password!', 'error');
               return;
             }
@@ -6510,7 +6605,7 @@ Thank you! - ${shopName}`;
     const endEl = document.getElementById('reportEndDate');
     const presetEl = document.getElementById('reportPresetFilter');
     const filterBtn = document.getElementById('reportFilterBtn');
-    if (startEl) startEl.value = weekAgo.toISOString().split('T')[0];
+    if (startEl) startEl.value = DB._localDateStr(weekAgo);
     if (endEl) endEl.value = today;
 
     if (presetEl) presetEl.addEventListener('change', (e) => {
@@ -6526,24 +6621,24 @@ Thank you! - ${shopName}`;
         } else if (val === 'yesterday') {
             const yest = new Date();
             yest.setDate(yest.getDate() - 1);
-            startInput.value = yest.toISOString().split('T')[0];
+            startInput.value = DB._localDateStr(yest);
             endInput.value = startInput.value;
         } else if (val === 'thisWeek') {
             const week = new Date();
             week.setDate(week.getDate() - 7);
-            startInput.value = week.toISOString().split('T')[0];
+            startInput.value = DB._localDateStr(week);
         } else if (val === 'thisMonth') {
             const month = new Date();
             month.setDate(1);
-            startInput.value = month.toISOString().split('T')[0];
+            startInput.value = DB._localDateStr(month);
         } else if (val === 'thisYear') {
             const year = new Date();
             year.setMonth(0, 1);
-            startInput.value = year.toISOString().split('T')[0];
+            startInput.value = DB._localDateStr(year);
         } else if (val === 'last3Months') {
             const month3 = new Date();
             month3.setMonth(month3.getMonth() - 3);
-            startInput.value = month3.toISOString().split('T')[0];
+            startInput.value = DB._localDateStr(month3);
         } else if (val === 'allTime') {
             startInput.value = '2000-01-01';
         }
@@ -6604,7 +6699,14 @@ Thank you! - ${shopName}`;
     const cashNet = closingVals.totalCash - openingVals.totalCash;
 
     // True Net Operating Profit / Loss over the date range
-    const netProfitLoss = (closingVals.totalCapital + creditsTotal + routersTotal) - (openingVals.totalCapital + topupsTotal);
+    // v71: sum of each update's ledger-adjusted result (credits, rep credits, top-ups handled once)
+    let netProfitLoss = (closingVals.totalCapital + creditsTotal) - (openingVals.totalCapital + topupsTotal);
+    const plr = DB.getPLForRange ? DB.getPLForRange(shopId, startDate, endDate) : null;
+    if (plr) netProfitLoss = plr.net;
+    const rRouter = plr ? plr.routerExpense : routersTotal;
+    const rOther = plr ? plr.otherExpenses : 0;
+    const rOwner = plr ? plr.ownerWithdrawals : 0;
+    const rTrading = plr ? plr.tradingResult : netProfitLoss + rRouter;
     const netType = Math.abs(netProfitLoss) < 1 ? 'neutral' : (netProfitLoss > 0 ? 'profit' : 'loss');
 
     // Get unique dates
@@ -6618,6 +6720,14 @@ Thank you! - ${shopName}`;
         <div class="overall-type" style="color:var(--accent-${netType === 'profit' ? 'green' : netType === 'loss' ? 'red' : 'text-muted'});">
           ${netType === 'profit' ? '✅ ' + (I18N.t('profit') || 'PROFIT (ලාභ)') : netType === 'loss' ? '❌ ' + (I18N.t('loss') || 'LOSS (අලාභ)') : '➖ ' + (I18N.t('neutral') || 'BREAK EVEN')}
         </div>
+        ${(rRouter > 0 || rOther > 0 || rOwner > 0) ? `
+        <div style="margin-top:12px; padding-top:10px; border-top:1px dashed var(--border-glass); font-size:0.85rem; line-height:1.7; text-align:left; max-width:420px; margin-left:auto; margin-right:auto;">
+          <div style="display:flex; justify-content:space-between;"><span>🔄 Reload ලාභය (වියදම්වලට පෙර)</span><strong>${rTrading >= 0 ? '+' : ''}${DB.formatCurrency(rTrading)}</strong></div>
+          ${rRouter > 0 ? `<div style="display:flex; justify-content:space-between;"><span>📡 Router වියදම (Expense)</span><strong style="color:var(--accent-gold);">-${DB.formatCurrency(rRouter)}</strong></div>` : ''}
+          ${rOther > 0 ? `<div style="display:flex; justify-content:space-between;"><span>🧾 වෙනත් වියදම් (Reload ශේෂයෙන්)</span><strong>-${DB.formatCurrency(rOther)}</strong></div>` : ''}
+          <div style="display:flex; justify-content:space-between; border-top:1px solid var(--border-glass); margin-top:4px; padding-top:4px;"><span>✅ ශුද්ධ ලාභය</span><strong>${netProfitLoss >= 0 ? '+' : ''}${DB.formatCurrency(netProfitLoss)}</strong></div>
+          ${rOwner > 0 ? `<div style="display:flex; justify-content:space-between; color:var(--text-muted); font-size:0.78rem;"><span>👤 Owner ට ගත් මුදල් (අලාභයක් නොවේ)</span><span>${DB.formatCurrency(rOwner)}</span></div>` : ''}
+        </div>` : ''}
       </div>
 
       <!-- 3 Asset Pillars + Activity Breakdown -->
@@ -10400,6 +10510,18 @@ setShiftViewMode(mode) {
       nicBackPhoto: false
     };
 
+    // v72: an unfinished NEW agreement (camera / scanner / phone reload) is kept as a draft
+    this._devFormEditId = editCreditId || null;
+    let draft = null;
+    if (!editCreditId) {
+      draft = await this._loadDevCreditDraft();
+      if (draft && draft.photos) {
+        Object.keys(this.tempDevCreditPhotos).forEach(k => {
+          if (isValidImg(draft.photos[k])) this.tempDevCreditPhotos[k] = draft.photos[k];
+        });
+      }
+    }
+
     const today = DB.getTodayDate();
     const agreedDate = existing?.agreementDate || today;
     const initialPeriod = existing?.creditPeriodDays || 14;
@@ -10631,7 +10753,7 @@ setShiftViewMode(mode) {
           </div>
           
           <div style="position:relative; background:#ffffff; border-radius:6px; border:2px dashed #6366f1; overflow:hidden;">
-            <canvas id="devModalSignatureCanvas" width="450" height="130" style="width:100%; height:130px; display:block; touch-action:none; cursor:crosshair;"></canvas>
+            <canvas id="devModalSignatureCanvas" style="width:100%; height:170px; display:block; touch-action:none; cursor:crosshair;"></canvas>
             <div id="devModalSignaturePlaceholder" style="position:absolute; left:0; top:0; width:100%; height:100%; display:flex; align-items:center; justify-content:center; pointer-events:none; color:#94a3b8; font-size:0.85rem; font-weight:600;">
               ✍️ ${I18N.currentLang === 'si' ? 'මෙහි ඇඟිල්ලෙන් අත්සන් කරන්න (Sign Here)' : 'Sign Across This Box (Finger / Stylus)'}
             </div>
@@ -10658,10 +10780,114 @@ setShiftViewMode(mode) {
       ]
     );
 
+    if (draft) this._applyDevCreditDraft(draft);
+    this._wireDevCreditDraft();
+
     this.calcDevCreditFormBalance();
     setTimeout(() => {
-      this.initModalSignaturePad(existing?.signature || '');
-    }, 120);
+      this.initModalSignaturePad(existing?.signature || (draft && draft.signature) || '');
+    }, 60);
+  },
+
+  // ----------------------------------------------------------------
+  // v72: Device-credit form DRAFT. Everything typed (and the photos /
+  // signature) is saved while the staff fill the form, so opening the
+  // camera, the IMEI scanner, an incoming call or an automatic app
+  // update never makes them start again.
+  // ----------------------------------------------------------------
+  _DEV_DRAFT_KEY: 'spt_devcredit_draft_v1',
+  _devDraftTimer: null,
+
+  _collectDevCreditDraft() {
+    const form = document.getElementById('devCreditForm');
+    if (!form) return null;
+    const fields = {};
+    form.querySelectorAll('input[id], select[id], textarea[id]').forEach(el => {
+      if (el.type === 'file' || el.type === 'button' || el.type === 'submit') return;
+      fields[el.id] = (el.type === 'checkbox' || el.type === 'radio') ? !!el.checked : el.value;
+    });
+    const meaningful = ['devCustName', 'devCustNic', 'devCustPhone1', 'devImei1', 'devModel', 'devTotalPrice']
+      .some(id => fields[id] && String(fields[id]).trim());
+    const photos = { ...(this.tempDevCreditPhotos || {}) };
+    const hasPhoto = Object.values(photos).some(Boolean);
+    const signature = (this._hasDrawnModalSig && this.getModalSignatureDataUrl) ? this.getModalSignatureDataUrl() : '';
+    if (!meaningful && !hasPhoto && !signature) return { empty: true };
+    return { savedAt: new Date().toISOString(), fields, photos, signature };
+  },
+
+  _saveDevCreditDraftNow() {
+    if (this._devFormEditId) return; // drafts only for NEW agreements
+    const d = this._collectDevCreditDraft();
+    if (!d) return;
+    if (d.empty) return;
+    try {
+      // small part in localStorage (survives even if IndexedDB is slow), everything in IndexedDB
+      localStorage.setItem(this._DEV_DRAFT_KEY, JSON.stringify({ savedAt: d.savedAt, fields: d.fields }));
+    } catch (e) {}
+    try { if (typeof IDB !== 'undefined' && IDB.save) IDB.save(this._DEV_DRAFT_KEY, d); } catch (e) {}
+  },
+
+  _scheduleDevCreditDraftSave() {
+    if (this._devDraftTimer) clearTimeout(this._devDraftTimer);
+    this._devDraftTimer = setTimeout(() => this._saveDevCreditDraftNow(), 400);
+  },
+
+  async _loadDevCreditDraft() {
+    let d = null;
+    try { if (typeof IDB !== 'undefined' && IDB.load) d = await IDB.load(this._DEV_DRAFT_KEY); } catch (e) {}
+    let ls = null;
+    try { ls = JSON.parse(localStorage.getItem(this._DEV_DRAFT_KEY) || 'null'); } catch (e) {}
+    if (ls && (!d || (ls.savedAt || '') > (d.savedAt || ''))) d = { ...(d || {}), savedAt: ls.savedAt, fields: ls.fields };
+    if (!d || !d.savedAt) return null;
+    if (Date.now() - Date.parse(d.savedAt) > 3 * 24 * 3600 * 1000) { this.clearDevCreditDraft(); return null; }
+    return d;
+  },
+
+  clearDevCreditDraft() {
+    if (this._devDraftTimer) { clearTimeout(this._devDraftTimer); this._devDraftTimer = null; }
+    try { localStorage.removeItem(this._DEV_DRAFT_KEY); } catch (e) {}
+    try { if (typeof IDB !== 'undefined' && IDB.remove) IDB.remove(this._DEV_DRAFT_KEY); } catch (e) {}
+  },
+
+  discardDevCreditDraftAndRestart() {
+    this.clearDevCreditDraft();
+    this.closeModal();
+    setTimeout(() => this.showAddDeviceCreditModal(), 50);
+  },
+
+  _applyDevCreditDraft(draft) {
+    const f = (draft && draft.fields) || {};
+    Object.keys(f).forEach(id => {
+      const el = document.getElementById(id);
+      if (!el || el.type === 'file') return;
+      if (el.type === 'checkbox' || el.type === 'radio') el.checked = !!f[id];
+      else if (f[id] !== undefined && f[id] !== null && f[id] !== '') el.value = f[id];
+    });
+    const form = document.getElementById('devCreditForm');
+    if (form) {
+      const isSi = I18N.currentLang === 'si';
+      const t = new Date(draft.savedAt);
+      const banner = document.createElement('div');
+      banner.id = 'devDraftBanner';
+      banner.style.cssText = 'background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.45); border-radius:var(--radius-sm); padding:10px 12px; font-size:0.82rem; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;';
+      banner.innerHTML = `<span>📝 ${isSi ? 'නිම නොකළ ගිවිසුම නැවත ලබා දුන්නා' : 'Unfinished agreement restored'} (${t.toLocaleTimeString()})</span>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="App.discardDevCreditDraftAndRestart()" style="border:1px solid rgba(239,68,68,0.5); color:var(--accent-red);">🗑️ ${isSi ? 'මකා අලුතින් අරඹන්න' : 'Discard & start new'}</button>`;
+      form.insertBefore(banner, form.firstChild);
+    }
+    if (this.checkDuplicateImei) this.checkDuplicateImei(null);
+  },
+
+  _wireDevCreditDraft() {
+    const form = document.getElementById('devCreditForm');
+    if (!form || this._devFormEditId) return;
+    form.addEventListener('input', () => this._scheduleDevCreditDraftSave());
+    form.addEventListener('change', () => this._scheduleDevCreditDraftSave());
+    if (!this._devDraftPageHooks) {
+      this._devDraftPageHooks = true;
+      const flush = () => { if (document.getElementById('devCreditForm')) this._saveDevCreditDraftNow(); };
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
+      window.addEventListener('pagehide', flush);
+    }
   },
 
   // ---- Agreement Creation Modal Signature Pad ----
@@ -10669,6 +10895,201 @@ setShiftViewMode(mode) {
   _modalSigCtx: null,
   _modalSigDrawing: false,
   _hasDrawnModalSig: false,
+
+  // ----------------------------------------------------------------
+  // v71: ONE robust signature engine for every pad.
+  // Old bug: the canvas bitmap was sized once (while the modal was still
+  // zoom-animating / before layout settled). On many phones the bitmap ended
+  // up smaller than the box, so strokes only appeared in one corner.
+  // Now every touch point is mapped by ratio (bitmap px / on-screen px) and
+  // the bitmap is re-fitted to the box (keeping the drawing) before each stroke.
+  // Pointer Events (+ touch/mouse fallback for old WebViews) give full-box
+  // signing with finger, stylus or mouse.
+  // ----------------------------------------------------------------
+  _attachSignaturePad(canvas, opts = {}) {
+    if (!canvas) return null;
+    if (canvas._sigPadCleanup) {
+      try { canvas._sigPadCleanup(); } catch (e) {}
+    }
+    const bg = opts.background || '#ffffff';
+    const baseLine = opts.lineWidth || 2.6;
+    const ctx = canvas.getContext('2d');
+    const state = { drawing: false, hasInk: false, pointerId: null, last: null };
+
+    canvas.style.touchAction = 'none';
+    canvas.style.msTouchAction = 'none';
+    canvas.style.webkitUserSelect = 'none';
+    canvas.style.userSelect = 'none';
+
+    const paintBg = () => {
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.restore();
+    };
+    const styleCtx = () => {
+      const r = canvas.getBoundingClientRect();
+      const scale = r.width > 0 ? canvas.width / r.width : 1;
+      ctx.lineWidth = baseLine * Math.max(1, scale);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = opts.color || '#0f172a';
+    };
+    // Make the bitmap match the on-screen box (keeps what is already drawn)
+    const fit = () => {
+      const r = canvas.getBoundingClientRect();
+      if (!r.width || !r.height) return false;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(1, Math.round(r.width * dpr));
+      const h = Math.max(1, Math.round(r.height * dpr));
+      if (Math.abs(canvas.width - w) <= 2 && Math.abs(canvas.height - h) <= 2) return true;
+      let snapshot = null;
+      if (state.hasInk && canvas.width > 1 && canvas.height > 1) {
+        snapshot = document.createElement('canvas');
+        snapshot.width = canvas.width;
+        snapshot.height = canvas.height;
+        snapshot.getContext('2d').drawImage(canvas, 0, 0);
+      }
+      canvas.width = w;
+      canvas.height = h;
+      paintBg();
+      if (snapshot) ctx.drawImage(snapshot, 0, 0, w, h);
+      styleCtx();
+      return true;
+    };
+    const posOf = (clientX, clientY) => {
+      const r = canvas.getBoundingClientRect();
+      const x = (clientX - r.left) * (canvas.width / (r.width || 1));
+      const y = (clientY - r.top) * (canvas.height / (r.height || 1));
+      return {
+        x: Math.max(0, Math.min(canvas.width, x)),
+        y: Math.max(0, Math.min(canvas.height, y))
+      };
+    };
+    const begin = (clientX, clientY) => {
+      fit();
+      styleCtx();
+      state.drawing = true;
+      const p = posOf(clientX, clientY);
+      state.last = p;
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x + 0.01, p.y + 0.01);
+      ctx.stroke();
+      if (!state.hasInk) {
+        state.hasInk = true;
+      }
+      if (opts.onStart) opts.onStart();
+    };
+    const move = (clientX, clientY) => {
+      if (!state.drawing) return;
+      const p = posOf(clientX, clientY);
+      const l = state.last || p;
+      ctx.beginPath();
+      ctx.moveTo(l.x, l.y);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+      state.last = p;
+    };
+    const end = () => {
+      if (!state.drawing) return;
+      state.drawing = false;
+      state.pointerId = null;
+      state.last = null;
+      if (opts.onEnd) opts.onEnd();
+    };
+
+    const listeners = [];
+    const on = (el, type, fn, o) => { el.addEventListener(type, fn, o); listeners.push([el, type, fn, o]); };
+
+    if (window.PointerEvent) {
+      on(canvas, 'pointerdown', (e) => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        if (state.drawing && state.pointerId !== e.pointerId) return; // ignore a 2nd finger
+        if (e.cancelable) e.preventDefault();
+        state.pointerId = e.pointerId;
+        try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+        begin(e.clientX, e.clientY);
+      });
+      on(canvas, 'pointermove', (e) => {
+        if (!state.drawing || e.pointerId !== state.pointerId) return;
+        if (e.cancelable) e.preventDefault();
+        const list = (typeof e.getCoalescedEvents === 'function') ? e.getCoalescedEvents() : null;
+        if (list && list.length) list.forEach(ev => move(ev.clientX, ev.clientY));
+        else move(e.clientX, e.clientY);
+      });
+      const stop = (e) => { if (e.pointerId === state.pointerId) end(); };
+      on(canvas, 'pointerup', stop);
+      on(canvas, 'pointercancel', stop);
+      on(canvas, 'lostpointercapture', stop);
+      // Some Android/iOS builds still fire a scroll from the touch stream
+      on(canvas, 'touchstart', (e) => { if (e.cancelable) e.preventDefault(); }, { passive: false });
+      on(canvas, 'touchmove', (e) => { if (e.cancelable) e.preventDefault(); }, { passive: false });
+    } else {
+      on(canvas, 'touchstart', (e) => {
+        if (e.cancelable) e.preventDefault();
+        const t = e.changedTouches[0];
+        if (t) begin(t.clientX, t.clientY);
+      }, { passive: false });
+      on(canvas, 'touchmove', (e) => {
+        if (e.cancelable) e.preventDefault();
+        const t = e.changedTouches[0];
+        if (t) move(t.clientX, t.clientY);
+      }, { passive: false });
+      on(canvas, 'touchend', end, { passive: false });
+      on(canvas, 'touchcancel', end, { passive: false });
+      on(canvas, 'mousedown', (e) => { if (e.button === 0) begin(e.clientX, e.clientY); });
+      on(canvas, 'mousemove', (e) => move(e.clientX, e.clientY));
+      on(window, 'mouseup', end);
+    }
+
+    const onResize = () => { if (!state.drawing) fit(); };
+    on(window, 'resize', onResize);
+    on(window, 'orientationchange', () => setTimeout(onResize, 250));
+
+    canvas._sigPadCleanup = () => {
+      listeners.forEach(([el, type, fn, o]) => { try { el.removeEventListener(type, fn, o); } catch (e) {} });
+      listeners.length = 0;
+    };
+
+    // Initial size: wait until the modal has finished opening so the box has its real size
+    const firstFit = () => { if (!fit()) { paintBg(); } styleCtx(); };
+    paintBg();
+    firstFit();
+    setTimeout(firstFit, 350);
+
+    const pad = {
+      canvas,
+      ctx,
+      hasInk: () => state.hasInk,
+      clear: () => {
+        state.hasInk = false;
+        state.drawing = false;
+        fit();
+        paintBg();
+        styleCtx();
+      },
+      loadImage: (url, onDone) => {
+        if (!url) return;
+        const img = new Image();
+        img.onload = () => {
+          fit();
+          paintBg();
+          // keep the original aspect ratio, centred in the box
+          const s = Math.min(canvas.width / img.width, canvas.height / img.height);
+          const w = img.width * s, h = img.height * s;
+          ctx.drawImage(img, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+          styleCtx();
+          state.hasInk = true;
+          if (onDone) onDone();
+        };
+        img.src = url;
+      },
+      toDataURL: () => canvas.toDataURL('image/png')
+    };
+    return pad;
+  },
 
   initModalSignaturePad(existingSigUrl = '') {
     const canvas = document.getElementById('devModalSignatureCanvas');
@@ -10680,73 +11101,33 @@ setShiftViewMode(mode) {
     this._modalSigDrawing = false;
     this._hasDrawnModalSig = false;
 
-    const rect = canvas.getBoundingClientRect();
-    const dpr = window.devicePixelRatio || 1;
-    const width = rect.width || 450;
-    const height = 130;
-    canvas.width = width * dpr;
-    canvas.height = height * dpr;
-    this._modalSigCtx.scale(dpr, dpr);
-    this._modalSigCtx.strokeStyle = '#0f172a';
-    this._modalSigCtx.lineWidth = 2.5;
-    this._modalSigCtx.lineCap = 'round';
-    this._modalSigCtx.lineJoin = 'round';
-
-    if (existingSigUrl) {
-      const img = new Image();
-      img.onload = () => {
-        this._modalSigCtx.drawImage(img, 0, 0, width, height);
+    this._modalSigPad = this._attachSignaturePad(canvas, {
+      lineWidth: 2.6,
+      onStart: () => {
         this._hasDrawnModalSig = true;
         if (placeholder) placeholder.style.display = 'none';
-      };
-      img.src = existingSigUrl;
+      },
+      onEnd: () => { if (this._scheduleDevCreditDraftSave) this._scheduleDevCreditDraftSave(); }
+    });
+
+    if (existingSigUrl && this._modalSigPad) {
+      this._modalSigPad.loadImage(existingSigUrl, () => {
+        this._hasDrawnModalSig = true;
+        if (placeholder) placeholder.style.display = 'none';
+      });
     }
-
-    const getPos = (e) => {
-      const r = canvas.getBoundingClientRect();
-      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
-      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
-      return { x: clientX - r.left, y: clientY - r.top };
-    };
-
-    const startDraw = (e) => {
-      e.preventDefault();
-      this._modalSigDrawing = true;
-      this._hasDrawnModalSig = true;
-      if (placeholder) placeholder.style.display = 'none';
-      const pos = getPos(e);
-      this._modalSigCtx.beginPath();
-      this._modalSigCtx.moveTo(pos.x, pos.y);
-    };
-
-    const draw = (e) => {
-      if (!this._modalSigDrawing) return;
-      e.preventDefault();
-      const pos = getPos(e);
-      this._modalSigCtx.lineTo(pos.x, pos.y);
-      this._modalSigCtx.stroke();
-    };
-
-    const stopDraw = () => {
-      this._modalSigDrawing = false;
-    };
-
-    canvas.addEventListener('mousedown', startDraw);
-    canvas.addEventListener('mousemove', draw);
-    window.addEventListener('mouseup', stopDraw);
-
-    canvas.addEventListener('touchstart', startDraw, { passive: false });
-    canvas.addEventListener('touchmove', draw, { passive: false });
-    window.addEventListener('touchend', stopDraw);
   },
 
   clearModalSignaturePad() {
-    if (this._modalSigCanvas && this._modalSigCtx) {
+    if (this._modalSigPad) {
+      this._modalSigPad.clear();
+    } else if (this._modalSigCanvas && this._modalSigCtx) {
       this._modalSigCtx.clearRect(0, 0, this._modalSigCanvas.width, this._modalSigCanvas.height);
-      this._hasDrawnModalSig = false;
-      const placeholder = document.getElementById('devModalSignaturePlaceholder');
-      if (placeholder) placeholder.style.display = 'flex';
     }
+    this._hasDrawnModalSig = false;
+    const placeholder = document.getElementById('devModalSignaturePlaceholder');
+    if (placeholder) placeholder.style.display = 'flex';
+    if (this._scheduleDevCreditDraftSave) this._scheduleDevCreditDraftSave();
   },
 
   getModalSignatureDataUrl() {
@@ -10883,6 +11264,7 @@ setShiftViewMode(mode) {
       this.showToast('📷 ' + (I18N.currentLang === 'si' ? 'ඡායාරූපය සකසමින් පවතී...' : 'Compressing photo...'), 'info');
       const res = await this.compressImageFile(file, 600, 600, 0.55);
       this.tempDevCreditPhotos[key] = res.dataUrl;
+      if (this._saveDevCreditDraftNow) this._saveDevCreditDraftNow();
 
       if (container) {
         container.innerHTML = `
@@ -10919,6 +11301,7 @@ setShiftViewMode(mode) {
   removeDevCreditPhoto(key, containerId, badgeId) {
     if (this.tempDevCreditPhotos) {
       this.tempDevCreditPhotos[key] = '';
+      if (this._scheduleDevCreditDraftSave) this._scheduleDevCreditDraftSave();
     }
     if (this.pendingPhotoUploads) {
       this.pendingPhotoUploads[key] = false;
@@ -11157,6 +11540,7 @@ setShiftViewMode(mode) {
           savedRecord = DB.updateDeviceCredit(editCreditId, payload);
         } else {
           savedRecord = DB.addDeviceCredit(payload);
+          if (savedRecord) this.clearDevCreditDraft(); // v72: saved -> the draft is no longer needed
         }
 
         // Update linked inventory item status to 'device_credit'
@@ -11442,6 +11826,14 @@ setShiftViewMode(mode) {
         </div>
 
         <div class="form-group" style="margin-bottom:0;">
+          <label class="form-label">${I18N.currentLang === 'si' ? 'මුදල් යන තැන (Money Goes To)' : 'Money Goes To'}</label>
+          <select class="form-input" id="devPayDest">
+            <option value="cash" selected>💵 ${I18N.currentLang === 'si' ? 'සාප්පුවේ මුදල් ලාච්චුවට (Cash in Drawer)' : 'Cash in Drawer'}</option>
+            <option value="none">📝 ${I18N.currentLang === 'si' ? 'ලාච්චුවට නොවේ / වෙනම (No Drawer Adjustment)' : 'No Drawer Adjustment'}</option>
+          </select>
+        </div>
+
+        <div class="form-group" style="margin-bottom:0;">
           <label class="form-label">Payment Note / Receipt (Optional)</label>
           <input type="text" class="form-input" id="devPayNote" placeholder="e.g. 1st Installment / Cash in shop">
         </div>
@@ -11473,6 +11865,7 @@ setShiftViewMode(mode) {
     const date = document.getElementById('devPayDate')?.value || DB.getTodayDate();
     const cashier = document.getElementById('devPayCashier')?.value.trim();
     const note = document.getElementById('devPayNote')?.value.trim();
+    const destination = document.getElementById('devPayDest')?.value || 'cash';
 
     if (amt <= 0) {
       this.showToast(I18N.currentLang === 'si' ? 'කරුණාකර නිවැරදි ගෙවීම් මුදලක් ඇතුළත් කරන්න' : 'Please enter a valid payment amount', 'error');
@@ -11501,7 +11894,7 @@ setShiftViewMode(mode) {
     }
 
     const delayPromise = new Promise(resolve => setTimeout(resolve, 600));
-    const updated = DB.addDevicePayment(creditId, { amount: amt, date, cashier, note });
+    const updated = DB.addDevicePayment(creditId, { amount: amt, date, cashier, note, destination });
 
     try {
       await Promise.all([
@@ -11646,112 +12039,53 @@ setShiftViewMode(mode) {
   // DIGITAL SIGNATURE & DOWN PAYMENT SHORTAGE CREDIT AGREEMENT
   // ================================================================
   initSignaturePad(canvasId) {
-    let canvas = document.getElementById(canvasId);
+    const canvas = document.getElementById(canvasId);
     if (!canvas) return;
 
-    // Cleanly clone canvas to clear any previous listeners
-    const parent = canvas.parentNode;
-    const cleanCanvas = canvas.cloneNode(true);
-    if (parent) {
-      parent.replaceChild(cleanCanvas, canvas);
-      canvas = cleanCanvas;
-    }
-
-    // High resolution internal bitmap (1000 x 360) so NO coordinates are ever clipped on any screen width
-    canvas.width = 1000;
-    canvas.height = 360;
+    const isFull = canvas.classList.contains('fullscreen-pad');
+    // Box height on screen; the bitmap follows the box automatically
     canvas.style.width = '100%';
-    canvas.style.height = canvas.classList.contains('fullscreen-pad') ? '260px' : '175px';
-    canvas.style.touchAction = 'none';
+    canvas.style.height = isFull ? 'min(60vh, 340px)' : '190px';
+    canvas.style.display = 'block';
 
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.lineWidth = 4.5;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.strokeStyle = '#0f172a';
-
+    const statusEl = () => document.getElementById('sigPadStatusFullscreen') || document.getElementById('sigPadStatus');
     this._hasDrawnSignature = false;
     this._signatureCanvas = canvas;
-    this._signatureCtx = ctx;
-
-    let drawing = false;
-
-    const getPos = (e) => {
-      const r = canvas.getBoundingClientRect();
-      let clientX, clientY;
-      if (e.touches && e.touches.length > 0) {
-        clientX = e.touches[0].clientX;
-        clientY = e.touches[0].clientY;
-      } else if (e.changedTouches && e.changedTouches.length > 0) {
-        clientX = e.changedTouches[0].clientX;
-        clientY = e.changedTouches[0].clientY;
-      } else {
-        clientX = e.clientX;
-        clientY = e.clientY;
-      }
-
-      // Proportional mapping: converts touch/mouse screen point across 100% of visible box to internal 1000x360 canvas pixels
-      const width = r.width || 1;
-      const height = r.height || 1;
-      const normX = Math.max(0, Math.min(1, (clientX - r.left) / width));
-      const normY = Math.max(0, Math.min(1, (clientY - r.top) / height));
-      return {
-        x: normX * canvas.width,
-        y: normY * canvas.height
-      };
-    };
-
-    const startDraw = (e) => {
-      if (e.cancelable) e.preventDefault();
-      drawing = true;
-      const pos = getPos(e);
-      ctx.beginPath();
-      ctx.moveTo(pos.x, pos.y);
-      ctx.lineTo(pos.x + 0.1, pos.y + 0.1);
-      ctx.stroke();
-      this._hasDrawnSignature = true;
-      const statusEl = document.getElementById('sigPadStatusFullscreen') || document.getElementById('sigPadStatus');
-      if (statusEl) {
-        statusEl.textContent = '✍️ අත්සන් කරමින්... (Drawing...)';
-        statusEl.style.color = 'var(--accent-blue)';
-      }
-    };
-
-    const draw = (e) => {
-      if (!drawing) return;
-      if (e.cancelable) e.preventDefault();
-      const pos = getPos(e);
-      ctx.lineTo(pos.x, pos.y);
-      ctx.stroke();
-    };
-
-    const stopDraw = () => {
-      if (drawing) {
-        drawing = false;
-        const statusEl = document.getElementById('sigPadStatusFullscreen') || document.getElementById('sigPadStatus');
-        if (statusEl) {
-          statusEl.textContent = '✓ අත්සන සටහන් විය (Signature Captured)';
-          statusEl.style.color = 'var(--accent-green)';
+    this._signatureCtx = canvas.getContext('2d');
+    this._signaturePad = this._attachSignaturePad(canvas, {
+      lineWidth: isFull ? 3.2 : 2.8,
+      onStart: () => {
+        this._hasDrawnSignature = true;
+        const el = statusEl();
+        if (el) {
+          el.textContent = '✍️ අත්සන් කරමින්... (Drawing...)';
+          el.style.color = 'var(--accent-blue)';
+        }
+      },
+      onEnd: () => {
+        const el = statusEl();
+        if (el) {
+          el.textContent = '✓ අත්සන සටහන් විය (Signature Captured)';
+          el.style.color = 'var(--accent-green)';
         }
       }
-    };
+    });
+  },
 
-    canvas.addEventListener('mousedown', startDraw);
-    canvas.addEventListener('mousemove', draw);
-    window.addEventListener('mouseup', stopDraw);
-
-    canvas.addEventListener('touchstart', startDraw, { passive: false });
-    canvas.addEventListener('touchmove', draw, { passive: false });
-    window.addEventListener('touchend', stopDraw, { passive: false });
-    window.addEventListener('touchcancel', stopDraw, { passive: false });
+  // v71: draw a saved signature back into the active pad (keeps its aspect ratio)
+  _loadSignatureIntoPad(url) {
+    if (!url || !this._signaturePad) return;
+    this._signaturePad.loadImage(url, () => { this._hasDrawnSignature = true; });
   },
 
   clearSignaturePad() {
-    if (!this._signatureCanvas || !this._signatureCtx) return;
-    this._signatureCtx.fillStyle = '#ffffff';
-    this._signatureCtx.fillRect(0, 0, this._signatureCanvas.width, this._signatureCanvas.height);
+    if (!this._signatureCanvas) return;
+    if (this._signaturePad) {
+      this._signaturePad.clear();
+    } else if (this._signatureCtx) {
+      this._signatureCtx.fillStyle = '#ffffff';
+      this._signatureCtx.fillRect(0, 0, this._signatureCanvas.width, this._signatureCanvas.height);
+    }
     this._hasDrawnSignature = false;
     const statusEl = document.getElementById('sigPadStatusFullscreen') || document.getElementById('sigPadStatus');
     if (statusEl) {
@@ -11808,14 +12142,7 @@ setShiftViewMode(mode) {
 
     setTimeout(() => {
       this.initSignaturePad('creditSignatureCanvasFullscreen');
-      if (credit.signature && this._signatureCtx) {
-        const img = new Image();
-        img.onload = () => {
-          this._signatureCtx.drawImage(img, 0, 0, this._signatureCanvas.width, this._signatureCanvas.height);
-          this._hasDrawnSignature = true;
-        };
-        img.src = credit.signature;
-      }
+      if (credit.signature) this._loadSignatureIntoPad(credit.signature);
     }, 150);
   },
 
@@ -11971,14 +12298,7 @@ setShiftViewMode(mode) {
     // Initialize signature pad after DOM renders
     setTimeout(() => {
       this.initSignaturePad('creditSignatureCanvas');
-      if (credit.signature && this._signatureCtx) {
-        const img = new Image();
-        img.onload = () => {
-          this._signatureCtx.drawImage(img, 0, 0, this._signatureCanvas.width, this._signatureCanvas.height);
-          this._hasDrawnSignature = true;
-        };
-        img.src = credit.signature;
-      }
+      if (credit.signature) this._loadSignatureIntoPad(credit.signature);
     }, 150);
   },
 
@@ -13248,13 +13568,23 @@ setShiftViewMode(mode) {
       </div>
     `;
 
-    this.showModal(
-      '📷 ' + (isSi ? 'IMEI 1 බාර්කෝඩ් ස්කෑනරය' : 'IMEI 1 Barcode Scanner'),
-      bodyHtml,
-      [
-        { text: isSi ? 'අවලංගු කරන්න' : 'Cancel', class: 'btn-ghost', onClick: () => { this.stopImeiCamera(); this.closeModal(); } }
-      ]
-    );
+    // v72: when the scan is for a field INSIDE an open form (Add Device Credit, Add Stock...),
+    // open the scanner ON TOP of that form (sub-modal). Previously the scanner replaced the
+    // form, so the camera "closed" everything and the staff had to start again.
+    const mainOverlay = document.getElementById('modalOverlay');
+    const mainBody = document.getElementById('modalBody');
+    const targetEl = targetInputId ? document.getElementById(targetInputId) : null;
+    this._scannerStacked = !!(targetEl && mainOverlay && mainOverlay.classList.contains('active') &&
+      mainBody && mainBody.contains(targetEl) && document.getElementById('subModalOverlay'));
+    const scanTitle = '📷 ' + (isSi ? 'IMEI 1 බාර්කෝඩ් ස්කෑනරය' : 'IMEI 1 Barcode Scanner');
+    const scanActions = [
+      { text: isSi ? '↩️ ආපසු පෝරමයට (Back to Form)' : (this._scannerStacked ? '↩️ Back to Form' : 'Cancel'), class: 'btn-ghost', onClick: () => this._closeImeiScanner() }
+    ];
+    if (this._scannerStacked) {
+      this.showSubModal(scanTitle, bodyHtml, scanActions);
+    } else {
+      this.showModal(scanTitle, bodyHtml, scanActions);
+    }
 
     // Enter key listener on manual input
     setTimeout(() => {
@@ -13275,6 +13605,18 @@ setShiftViewMode(mode) {
 
   scannerStream: null,
   scannerInterval: null,
+  _scannerStacked: false,
+
+  // v72: close ONLY the scanner (the form underneath stays open with everything typed)
+  _closeImeiScanner() {
+    this.stopImeiCamera();
+    if (this._scannerStacked) {
+      this._scannerStacked = false;
+      this.closeSubModal();
+    } else {
+      this.closeModal();
+    }
+  },
 
   async startImeiCamera(targetInputId) {
     const video = document.getElementById('imeiScannerVideo');
@@ -13295,7 +13637,24 @@ setShiftViewMode(mode) {
         }
       };
 
-      this.scannerStream = await navigator.mediaDevices.getUserMedia(constraints);
+      const attempts = [
+        constraints,
+        { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } },
+        { video: { facingMode: 'environment' } },
+        { video: true }
+      ];
+      let lastErr = null;
+      this.scannerStream = null;
+      for (const c of attempts) {
+        try { this.scannerStream = await navigator.mediaDevices.getUserMedia(c); break; }
+        catch (e) {
+          lastErr = e;
+          if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')) break;
+        }
+      }
+      if (!this.scannerStream) throw lastErr || new Error('No camera');
+      // scanner closed while the permission prompt was showing -> release the camera
+      if (!document.getElementById('imeiScannerVideo')) { this.stopImeiCamera(); return; }
       video.srcObject = this.scannerStream;
       await video.play();
 
@@ -13320,7 +13679,20 @@ setShiftViewMode(mode) {
       }
 
       // Barcode detection with strict IMEI 1 priority
+      let nativeDetector = null;
       if ('BarcodeDetector' in window) {
+        try {
+          const fmts = window.BarcodeDetector.getSupportedFormats ? await window.BarcodeDetector.getSupportedFormats() : ['code_128'];
+          if (fmts.includes('code_128')) nativeDetector = true;
+        } catch (e) { nativeDetector = null; }
+      }
+      if (!nativeDetector) {
+        // v73: iPhone Safari / desktop browsers have no built-in reader -> use our own Code-128 reader
+        const pill = document.querySelector('#scannerVideoContainer .scanner-status-pill');
+        if (pill) pill.textContent = I18N.currentLang === 'si' ? '🎯 IMEI බාර්කෝඩ් එක කොටුව තුළට තියන්න (ස්වයංක්‍රීය කියවීම)' : '🎯 Hold the IMEI barcode inside the frame (auto read)';
+        this._startJsBarcodeLoop(video, targetInputId);
+      }
+      if (nativeDetector) {
         const detector = new window.BarcodeDetector({
           formats: ['code_128', 'code_39', 'ean_13', 'itf', 'qr_code', 'upc_a', 'upc_e']
         });
@@ -13398,8 +13770,7 @@ setShiftViewMode(mode) {
 
               if (bestImei) {
                 this.playBeepSound();
-                this.stopImeiCamera();
-                this.closeModal();
+                this._closeImeiScanner();
                 this.handleScannedImei(bestImei, targetInputId);
               }
             }
@@ -13415,6 +13786,243 @@ setShiftViewMode(mode) {
         container.innerHTML = `<div style="padding:30px 10px; color:var(--text-muted); font-size:0.85rem;">Camera unavailable or permission denied.<br>Please use the manual IMEI box below.</div>`;
       }
     }
+  },
+
+  // ----------------------------------------------------------------
+  // v73: built-in Code-128 barcode reader (IMEI labels are Code 128).
+  // Used when the phone/browser has no BarcodeDetector (iPhone Safari,
+  // Windows/Mac desktop browsers), so the camera scan works everywhere.
+  // ----------------------------------------------------------------
+  _C128: '212222,222122,222221,121223,121322,131222,122213,122312,132212,221213,221312,231212,112232,122132,122231,113222,123122,123221,223211,221132,221231,213212,223112,312131,311222,321122,321221,312212,322112,322211,212123,212321,232121,111323,131123,131321,112313,132113,132311,211313,231113,231311,112133,112331,132131,113123,113321,133121,313121,211331,231131,213113,213311,213131,311123,311321,331121,312113,312311,332111,314111,221411,431111,111224,111422,121124,121421,141122,141221,112214,112412,122114,122411,142112,142211,241211,221114,413111,241112,134111,111242,121142,121241,114212,124112,124211,411212,421112,421211,212141,214121,412121,111143,111341,131141,114113,114311,411113,411311,113141,114131,311141,411131,211412,211214,211232,2331112'.split(','),
+
+  _luhnOk(num) {
+    if (!/^\d{15}$/.test(num)) return false;
+    let sum = 0;
+    for (let i = 0; i < 15; i++) {
+      let d = num.charCodeAt(14 - i) - 48;
+      if (i % 2 === 1) { d *= 2; if (d > 9) d -= 9; }
+      sum += d;
+    }
+    return sum % 10 === 0;
+  },
+
+  // runs: widths of alternating bar/space starting with a BAR. Returns decoded text or null.
+  // Symbols are matched on "edge-to-similar-edge" sums (bar+space pairs): these stay correct even
+  // when a blurry camera makes every bar look thicker or thinner.
+  _c128DecodeRuns(runs, start) {
+    const T = this._C128;
+    if (!this._C128E) {
+      this._C128E = T.map(p => {
+        const d = p.split('').map(Number);
+        const e = [];
+        for (let j = 0; j < d.length - 2; j++) e.push(d[j] + d[j + 1]);
+        return { d, e };
+      });
+    }
+    const P = this._C128E;
+    const match = (k, n, mods) => {
+      if (k + n > runs.length) return { v: -1, err: 99 };
+      let tot = 0;
+      for (let j = 0; j < n; j++) tot += runs[k + j];
+      if (!tot) return { v: -1, err: 99 };
+      const unit = tot / mods;
+      let best = -1, bestErr = 99;
+      const from = n === 7 ? 106 : 0, to = n === 7 ? 106 : 105;
+      for (let v = from; v <= to; v++) {
+        const pe = P[v].e, pd = P[v].d;
+        let e = 0;
+        for (let j = 0; j < pe.length; j++) e += Math.abs((runs[k + j] + runs[k + j + 1]) / unit - pe[j]);
+        // small weight on single widths to separate patterns with equal edge sums
+        let e2 = 0;
+        for (let j = 0; j < n; j++) e2 += Math.abs(runs[k + j] / unit - pd[j]);
+        const err = e + 0.25 * e2;
+        if (err < bestErr) { bestErr = err; best = v; }
+      }
+      return { v: best, err: bestErr, unit };
+    };
+    const st = match(start, 6, 11);
+    if (st.v < 103 || st.v > 105 || st.err > 2.2) return null;
+    // quiet zone before the start symbol (at least ~4 modules of white)
+    if (start > 0 && runs[start - 1] < st.unit * 4) return null;
+    const vals = [st.v];
+    let k = start + 6;
+    for (let guard = 0; guard < 60; guard++) {
+      const stop = match(k, 7, 13);
+      if (stop.v === 106 && stop.err < 2.6) {
+        if (vals.length < 3) return null;
+        const check = vals.pop();
+        let sum = vals[0];
+        for (let i = 1; i < vals.length; i++) sum += i * vals[i];
+        if (sum % 103 !== check) return null;
+        return this._c128Text(vals);
+      }
+      const sy = match(k, 6, 11);
+      if (sy.v < 0 || sy.err > 2.6) return null;
+      vals.push(sy.v);
+      k += 6;
+    }
+    return null;
+  },
+
+  _c128Text(vals) {
+    let set = vals[0] === 103 ? 'A' : vals[0] === 104 ? 'B' : 'C';
+    let out = '';
+    for (let i = 1; i < vals.length; i++) {
+      const v = vals[i];
+      if (set === 'C') {
+        if (v < 100) out += (v < 10 ? '0' : '') + v;
+        else if (v === 100) set = 'B';
+        else if (v === 101) set = 'A';
+      } else if (set === 'B') {
+        if (v < 95) out += String.fromCharCode(v + 32);
+        else if (v === 99) set = 'C';
+        else if (v === 101) set = 'A';
+      } else {
+        if (v < 64) out += String.fromCharCode(v + 32);
+        else if (v < 96) out += String.fromCharCode(v - 64);
+        else if (v === 99) set = 'C';
+        else if (v === 100) set = 'B';
+      }
+    }
+    return out;
+  },
+
+  // one line of grey values -> decoded strings found on it
+  _c128ScanLine(line) {
+    const n = line.length;
+    if (n < 60) return [];
+    // local threshold = middle of min/max in a sliding window
+    const win = Math.max(16, Math.round(n / 24));
+    const bin = new Uint8Array(n);
+    let gmin = 255, gmax = 0;
+    for (let i = 0; i < n; i++) { if (line[i] < gmin) gmin = line[i]; if (line[i] > gmax) gmax = line[i]; }
+    if (gmax - gmin < 40) return [];
+    for (let i = 0; i < n; i++) {
+      let lo = 255, hi = 0;
+      const a = Math.max(0, i - win), b = Math.min(n - 1, i + win);
+      for (let j = a; j <= b; j += 2) { const v = line[j]; if (v < lo) lo = v; if (v > hi) hi = v; }
+      const thr = (hi - lo) < 30 ? (gmin + gmax) / 2 : (lo + hi) / 2;
+      bin[i] = line[i] < thr ? 1 : 0;
+    }
+    // run widths from sub-pixel crossings of the local threshold (sharper than counting pixels)
+    const thrArr = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      let lo = 255, hi = 0;
+      const a2 = Math.max(0, i - win), b2 = Math.min(n - 1, i + win);
+      for (let j = a2; j <= b2; j += 2) { const v = line[j]; if (v < lo) lo = v; if (v > hi) hi = v; }
+      thrArr[i] = (hi - lo) < 30 ? (gmin + gmax) / 2 : (lo + hi) / 2;
+    }
+    const runs = []; const colors = [];
+    let lastX = 0, cur = bin[0];
+    for (let i = 1; i < n; i++) {
+      if (bin[i] !== cur) {
+        const d0 = line[i - 1] - thrArr[i - 1], d1 = line[i] - thrArr[i];
+        const f = (d0 - d1) !== 0 ? d0 / (d0 - d1) : 0.5;
+        const x = (i - 1) + Math.max(0, Math.min(1, f));
+        runs.push(x - lastX); colors.push(cur);
+        lastX = x; cur = bin[i];
+      }
+    }
+    runs.push(n - lastX); colors.push(cur);
+    const found = [];
+    for (let s = 1; s < runs.length - 20; s++) {
+      if (colors[s] !== 1) continue;
+      const txt = this._c128DecodeRuns(runs, s);
+      if (txt) { found.push(txt); }
+    }
+    return found;
+  },
+
+  // Scan a video frame: horizontal lines (+ vertical lines for a sideways box), both directions.
+  _c128ScanFrame(video) {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw || !vh) return [];
+    if (!this._c128Canvas) this._c128Canvas = document.createElement('canvas');
+    const scale = Math.min(1, 1280 / Math.max(vw, vh));
+    const w = Math.round(vw * scale), h = Math.round(vh * scale);
+    const c = this._c128Canvas;
+    if (c.width !== w) c.width = w;
+    if (c.height !== h) c.height = h;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(video, 0, 0, w, h);
+    const data = ctx.getImageData(0, 0, w, h).data;
+    const grey = (x, y) => { const i = (y * w + x) * 4; return (data[i] * 3 + data[i + 1] * 6 + data[i + 2]) / 10; };
+    const results = [];
+    const take = (line, pos) => {
+      this._c128ScanLine(line).forEach(t => results.push({ text: t, pos }));
+      const rev = Array.from(line).reverse();
+      this._c128ScanLine(rev).forEach(t => results.push({ text: t, pos }));
+    };
+    const LINES = 28;
+    for (let k = 0; k < LINES; k++) {
+      const y = Math.round(h * (0.12 + 0.76 * k / (LINES - 1)));
+      const line = new Float32Array(w);
+      for (let x = 0; x < w; x++) line[x] = (grey(x, Math.max(0, y - 1)) + grey(x, y) + grey(x, Math.min(h - 1, y + 1))) / 3;
+      take(line, y / h);
+    }
+    for (let k = 0; k < 14; k++) {
+      const x = Math.round(w * (0.15 + 0.7 * k / 13));
+      const line = new Float32Array(h);
+      for (let y = 0; y < h; y++) line[y] = (grey(Math.max(0, x - 1), y) + grey(x, y) + grey(Math.min(w - 1, x + 1), y)) / 3;
+      take(line, 1 + x / w); // vertical lines sort after horizontal ones
+    }
+    return results;
+  },
+
+  _startJsBarcodeLoop(video, targetInputId) {
+    const seen = new Map(); // text -> hits
+    let busy = false;
+    const finish = (imei) => {
+      this.playBeepSound();
+      this._closeImeiScanner();
+      this.handleScannedImei(imei, targetInputId);
+    };
+    this.scannerInterval = setInterval(() => {
+      if (busy || !this.scannerStream) return;
+      busy = true;
+      try {
+        const res = this._c128ScanFrame(video)
+          .map(r => ({ ...r, digits: r.text.replace(/\D/g, '') }))
+          .filter(r => r.digits.length === 15 && this._luhnOk(r.digits));
+        if (!res.length) return;
+        const horizontal = res.filter(r => r.pos < 1);
+        if (horizontal.length) {
+          // box held normally: IMEI 1 is printed ABOVE IMEI 2 -> take the top-most
+          horizontal.sort((x, y) => x.pos - y.pos);
+          const best = horizontal[0].digits;
+          const hits = (seen.get(best) || 0) + horizontal.filter(r => r.digits === best).length;
+          seen.set(best, hits);
+          if (hits >= 2) finish(best);
+          return;
+        }
+        // box held sideways: we cannot tell which one is on top -> let the staff choose
+        const distinct = [...new Set(res.map(r => r.digits))];
+        if (distinct.length === 1) {
+          const hits = (seen.get(distinct[0]) || 0) + res.length;
+          seen.set(distinct[0], hits);
+          if (hits >= 2) finish(distinct[0]);
+          return;
+        }
+        clearInterval(this.scannerInterval);
+        this.scannerInterval = null;
+        this.playBeepSound();
+        const isSi = I18N.currentLang === 'si';
+        const box = document.getElementById('scannerVideoContainer');
+        if (box) {
+          const pick = document.createElement('div');
+          pick.id = 'imeiPickBox';
+          pick.style.cssText = 'position:absolute; inset:0; background:rgba(2,6,23,0.88); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; padding:12px; z-index:5;';
+          pick.innerHTML = `<div style="color:#fff; font-weight:700; font-size:0.9rem;">${isSi ? 'IMEI 1 කුමක්දැයි තෝරන්න' : 'Which one is IMEI 1?'}</div>` +
+            distinct.slice(0, 3).map(d => `<button type="button" class="btn btn-primary" style="font-family:monospace; font-size:1rem; width:100%; max-width:280px;" data-imei="${d}">${d}</button>`).join('');
+          pick.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const btn = e.target.closest('button[data-imei]');
+            if (btn) { this._closeImeiScanner(); this.handleScannedImei(btn.dataset.imei, targetInputId); }
+          });
+          box.appendChild(pick);
+        }
+      } catch (e) {} finally { busy = false; }
+    }, 220);
   },
 
   async toggleScannerTorch() {
@@ -13491,8 +14099,7 @@ setShiftViewMode(mode) {
       this.showToast('Please enter an IMEI number', 'error');
       return;
     }
-    this.stopImeiCamera();
-    this.closeModal();
+    this._closeImeiScanner();
     this.handleScannedImei(val, targetInputId);
   },
 
@@ -13502,9 +14109,16 @@ setShiftViewMode(mode) {
       if (target) {
         target.value = code;
         target.dispatchEvent(new Event('input', { bubbles: true }));
+        target.dispatchEvent(new Event('change', { bubbles: true }));
+        try { target.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) {}
         this.showToast(`✅ IMEI applied: ${code}`, 'success');
         return;
       }
+      // v72: the form field is not on screen any more -> keep the number, do not jump pages
+      this._lastScannedImei = code;
+      try { navigator.clipboard && navigator.clipboard.writeText(code).catch(() => {}); } catch (e) {}
+      this.showToast(`📋 IMEI: ${code}`, 'info');
+      return;
     }
 
     // Default: Apply to Search in device credits page

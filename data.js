@@ -571,6 +571,7 @@ const DB = {
       setTimeout(() => {
         this.syncAllLocalShiftsToCloud().catch(e => console.warn('Background shift sync error:', e));
         this.syncAllLocalDeviceCreditsToCloud().catch(e => console.warn('Background dev credit sync error:', e));
+        this.syncLocalFormCreditsToCloud().catch(e => console.warn('Background form-credit sync error:', e));
       }, 1200);
     } catch (e) {
       console.error('Firebase sync setup failed:', e);
@@ -697,12 +698,22 @@ const DB = {
       });
 
       // Merge and save updates
+      let ledgerTouched = false;
       if (updates.length > 0) {
+        ledgerTouched = true;
         const curUpdates = this.getUpdates(true);
         const map = new Map();
         curUpdates.forEach(u => map.set(u.id, u));
-        updates.forEach(u => map.set(u.id, { ...(map.get(u.id) || {}), ...u }));
-        const merged = Array.from(map.values());
+        updates.forEach(u => {
+          // v71: deleted updates arrive as tombstones -> remove them everywhere
+          if (u.deleted || this._isIdDeleted('update', u.id)) {
+            map.delete(u.id);
+            this._saveDeletedId('update', u.id, true);
+            return;
+          }
+          map.set(u.id, { ...(map.get(u.id) || {}), ...u });
+        });
+        const merged = Array.from(map.values()).filter(u => u && !u.deleted);
         merged.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
         this._dualSave(this.UPDATES_KEY, merged);
       }
@@ -741,7 +752,7 @@ const DB = {
         const map = new Map();
         curExp.forEach(e => map.set(e.id, e));
         expenses.forEach(e => map.set(e.id, { ...(map.get(e.id) || {}), ...e }));
-        const merged = Array.from(map.values());
+        const merged = Array.from(map.values()).filter(e => e && !e.deleted);
         merged.sort((a, b) => new Date(b.timestamp || b.date) - new Date(a.timestamp || a.date));
         this._dualSave(this.EXPENSES_KEY, merged);
       }
@@ -752,7 +763,7 @@ const DB = {
         const map = new Map();
         curRep.forEach(r => map.set(r.id, r));
         repCredits.forEach(r => map.set(r.id, { ...(map.get(r.id) || {}), ...r }));
-        const merged = Array.from(map.values());
+        const merged = Array.from(map.values()).filter(r => r && !r.deleted);
         merged.sort((a, b) => new Date(b.timestamp || b.takenDate) - new Date(a.timestamp || a.takenDate));
         this._dualSave(this.REP_CREDITS_KEY, merged);
       }
@@ -913,7 +924,7 @@ const DB = {
         const map = new Map();
         curRouters.forEach(r => map.set(r.id, r));
         routerExpenses.forEach(r => map.set(r.id, { ...(map.get(r.id) || {}), ...r }));
-        this._dualSave(this.ROUTER_EXPENSES_KEY, Array.from(map.values()));
+        this._dualSave(this.ROUTER_EXPENSES_KEY, Array.from(map.values()).filter(r => r && !r.deleted));
       }
 
       // Merge distributor topups
@@ -922,7 +933,7 @@ const DB = {
         const map = new Map();
         curTopups.forEach(t => map.set(t.id, t));
         distributorTopups.forEach(t => map.set(t.id, { ...(map.get(t.id) || {}), ...t }));
-        this._dualSave(this.DISTRIBUTOR_TOPUPS_KEY, Array.from(map.values()));
+        this._dualSave(this.DISTRIBUTOR_TOPUPS_KEY, Array.from(map.values()).filter(t => t && !t.deleted));
       }
 
       // Merge and save bank transactions & cash handovers
@@ -931,9 +942,16 @@ const DB = {
         const map = new Map();
         curBtx.forEach(b => map.set(b.id, b));
         bankTransactions.forEach(b => map.set(b.id, { ...(map.get(b.id) || {}), ...b }));
-        const merged = Array.from(map.values());
+        const merged = Array.from(map.values()).filter(b => b && !b.deleted);
         merged.sort((a, b) => new Date(b.timestamp || b.date) - new Date(a.timestamp || a.date));
         this._dualSave(this.BANK_TRANSACTIONS_KEY, merged);
+      }
+
+      // v71: rebuild every shop's profit/loss from the merged records
+      if (ledgerTouched || credits.length > 0 || repCredits.length > 0 || routerExpenses.length > 0 ||
+          distributorTopups.length > 0 || devCredits.length > 0) {
+        this._invalidateLedger();
+        this._recomputeAllComparisons();
       }
 
       if (window.App) {
@@ -1007,6 +1025,7 @@ const DB = {
     // 1. Immediately update fast in-memory cache
     if (!this._cache) this._cache = {};
     this._cache[key] = data;
+    this._ledgerVersion = (this._ledgerVersion || 0) + 1; // any data change invalidates the P/L ledger cache
 
     // 2. Save full data (including photos) to IndexedDB (virtually unlimited quota)
     try {
@@ -1284,7 +1303,12 @@ const DB = {
   // ---- Updates CRUD ----
   getUpdates(includeDeleted = false) {
     const raw = this._getStorage(this.UPDATES_KEY, []);
-    const allUpdates = Array.isArray(raw) ? raw : [];
+    let allUpdates = Array.isArray(raw) ? raw : [];
+    // v71: never surface deleted (tombstoned) updates
+    if (allUpdates.some(u => !u || u.deleted)) {
+      allUpdates = allUpdates.filter(u => u && !u.deleted);
+      this._cache[this.UPDATES_KEY] = allUpdates;
+    }
     if (includeDeleted) return allUpdates;
     
     // Filter out updates from deleted shops
@@ -1488,16 +1512,16 @@ const DB = {
           u.cashInDrawer = vals.totalCash;
           u.reloadTotal = vals.reloadTotal;
 
-          const prev = i > 0 ? shopUpdates[i - 1] : null;
-          u.comparison = this.calculateComparison(u, prev);
           modified = true;
         }
       });
 
       if (modified) {
         this.saveUpdates(raw);
-        console.log('✅ Migrated legacy updates to 2-track Reload & Bank format');
       }
+      // v71: rebuild every comparison with the ledger engine (fixes earlier stale values)
+      this._invalidateLedger();
+      this._recomputeAllComparisons();
     } catch (e) {
       console.error('Migration error:', e);
     }
@@ -1644,25 +1668,31 @@ const DB = {
     };
 
     this._applyCreditSnapshotToUpdate(update);
-    const prevUpdate = this.getLastUpdate(update.shopId);
-    update.comparison = this.calculateComparison(update, prevUpdate);
 
-    // Save linked adjustments to persistence tables
+    // Save linked adjustments to persistence tables (BEFORE the comparison, so the
+    // ledger sees the credits given in this very update)
     if (credits.length > 0) {
+      credits.forEach(c => { c.docType = 'credit'; });
       const existingCredits = this.getCredits(null, true);
       this.saveCredits([...credits, ...existingCredits]);
+      // v71: in-form credits were previously saved on this device only; push them to the cloud too
+      credits.forEach(c => this._syncToFirebase('payment_tracker_updates', 'cred_' + c.id, c));
     }
     if (routerExpenses.length > 0) {
+      routerExpenses.forEach(r => { r.docType = 'router_expense'; });
       const existingRouters = this.getRouterExpenses(null);
       this.saveRouterExpenses([...routerExpenses, ...existingRouters]);
     }
     if (distributorTopups.length > 0) {
+      distributorTopups.forEach(t => { t.docType = 'distributor_topup'; });
       const existingTopups = this.getDistributorTopups(null);
       this.saveDistributorTopups([...distributorTopups, ...existingTopups]);
     }
 
     updates.push(update);
     this.saveUpdates(updates);
+    // Recompute with the ledger engine (fills credit snapshot + comparison of this update)
+    this._afterLedgerChange(update.shopId);
     this._syncToFirebase('payment_tracker_updates', update.id, update);
     this.autoBackup();
 
@@ -1752,10 +1782,10 @@ const DB = {
     existingUpdate.reloadTotal = reloadTotal;
 
     this._applyCreditSnapshotToUpdate(existingUpdate);
-    const prevUpdate = this.getLastUpdateBefore(existingUpdate.shopId, existingUpdate.timestamp);
-    existingUpdate.comparison = this.calculateComparison(existingUpdate, prevUpdate);
-
     this.saveUpdates(updates);
+    // v71: recompute this update AND every later update of the shop (the next update's
+    // profit/loss depends on this one)
+    this._afterLedgerChange(existingUpdate.shopId);
     this._syncToFirebase('payment_tracker_updates', existingUpdate.id, existingUpdate);
     this.autoBackup();
 
@@ -1771,10 +1801,8 @@ const DB = {
     updates[idx].date = newDate;
     updates[idx].updatedAt = new Date().toISOString();
 
-    const prevUpdate = this.getLastUpdateBefore(updates[idx].shopId, updates[idx].timestamp);
-    updates[idx].comparison = this.calculateComparison(updates[idx], prevUpdate);
-
     this.saveUpdates(updates);
+    this._afterLedgerChange(updates[idx].shopId);
     this._syncToFirebase('payment_tracker_updates', updates[idx].id, updates[idx]);
     this.autoBackup();
     return updates[idx];
@@ -1782,9 +1810,15 @@ const DB = {
 
   deleteUpdate(updateId) {
     let updates = this.getUpdates(true);
+    const target = updates.find(u => u.id === updateId);
     updates = updates.filter(u => u.id !== updateId);
     this.saveUpdates(updates);
-    this._deleteFromFirebase('payment_tracker_updates', updateId);
+    // v71: keep a cloud tombstone (merge keeps the old figures for older app versions) so
+    // other phones/PCs also remove it — a hard delete was never seen by other devices.
+    this._saveDeletedId('update', updateId, true);
+    this._syncToFirebase('payment_tracker_updates', updateId, { id: updateId, deleted: true, deletedAt: new Date().toISOString() });
+    // The next update's profit/loss must now compare against the update before the deleted one
+    if (target) this._afterLedgerChange(this._resolveShopIdForUpdate(target));
   },
 
   // ---- Customer Credits ----
@@ -1863,6 +1897,7 @@ const DB = {
       }
     }
 
+    if (item.shopId) this._afterLedgerChange(item.shopId);
     return item;
   },
 
@@ -1935,9 +1970,10 @@ const DB = {
           this._syncToFirebase('payment_tracker_updates', lastUpdate.id, lastUpdate);
         }
       }
-    } else if (item.shopId) {
-      this._refreshLastUpdateCreditSnapshot(item.shopId);
     }
+    // v71: 'none' = customer paid but the money is counted at the NEXT update; the ledger
+    // engine keeps the credit pending until then, so no false loss/profit appears.
+    if (item.shopId) this._afterLedgerChange(item.shopId);
 
     return true;
   },
@@ -1947,63 +1983,35 @@ const DB = {
     const item = credits.find(c => c.id === creditId);
     if (!item) return false;
 
-    // Restore SIM balance and reverse settlement adjustments
-    if (item.shopId && item.amount > 0) {
-      const lastUpdate = this.getLastUpdate(item.shopId);
-      if (lastUpdate) {
-        const amt = parseFloat(item.amount) || 0;
-        const simKey = (item.network || 'dialog').toLowerCase().trim();
-
-        // 1. Restore the SIM balance that was deducted upon credit creation
-        if (!lastUpdate.reload) lastUpdate.reload = {};
-        lastUpdate.reload[simKey] = (parseFloat(lastUpdate.reload[simKey]) || 0) + amt;
-        lastUpdate.reload.simTotal = (parseFloat(lastUpdate.reload.simTotal) || 0) + amt;
-        lastUpdate.reload.total = (parseFloat(lastUpdate.reload.total) || 0) + amt;
-        lastUpdate.simTotal = (parseFloat(lastUpdate.simTotal) || 0) + amt;
-        lastUpdate.reloadTotal = (parseFloat(lastUpdate.reloadTotal) || 0) + amt;
-        lastUpdate.totalCapital = (parseFloat(lastUpdate.totalCapital) || 0) + amt;
-
-        // 2. If it was already settled and added to balance, safely reverse the settlement addition
-        if (item.status === 'paid' && item.settledDestination && item.settledDestination.type !== 'none') {
-          const dest = item.settledDestination;
-          if (dest.type === 'cash') {
-            if (lastUpdate.reload) {
-              lastUpdate.reload.cashInDrawer = Math.max(0, (parseFloat(lastUpdate.reload.cashInDrawer) || 0) - amt);
-              lastUpdate.reload.total = Math.max(0, (parseFloat(lastUpdate.reload.total) || 0) - amt);
-            }
-            lastUpdate.cashInDrawer = Math.max(0, (parseFloat(lastUpdate.cashInDrawer) || 0) - amt);
-            lastUpdate.totalCapital = Math.max(0, (parseFloat(lastUpdate.totalCapital) || 0) - amt);
-          } else if (dest.type === 'bank' && lastUpdate.mobileRental?.banks) {
-            const b = lastUpdate.mobileRental.banks.find(x => x.bank && x.bank.toLowerCase() === (dest.bankName || '').toLowerCase());
-            if (b) {
-              b.accountAmount = Math.max(0, (parseFloat(b.accountAmount) || 0) - amt);
-              b.total = Math.max(0, (parseFloat(b.total) || 0) - amt);
-              lastUpdate.mobileRental.totalAccountAmount = Math.max(0, (parseFloat(lastUpdate.mobileRental.totalAccountAmount) || 0) - amt);
-              lastUpdate.mobileRental.grandTotal = Math.max(0, (parseFloat(lastUpdate.mobileRental.grandTotal) || 0) - amt);
-              lastUpdate.bankTotal = Math.max(0, (parseFloat(lastUpdate.bankTotal) || 0) - amt);
-              lastUpdate.totalCapital = Math.max(0, (parseFloat(lastUpdate.totalCapital) || 0) - amt);
-            }
-          } else if (dest.type === 'sim' && lastUpdate.reload) {
-            const destSimKey = (dest.simName || 'dialog').toLowerCase();
-            lastUpdate.reload[destSimKey] = Math.max(0, (parseFloat(lastUpdate.reload[destSimKey]) || 0) - amt);
-            lastUpdate.reload.simTotal = Math.max(0, (parseFloat(lastUpdate.reload.simTotal) || 0) - amt);
-            lastUpdate.reload.total = Math.max(0, (parseFloat(lastUpdate.reload.total) || 0) - amt);
-            lastUpdate.simTotal = Math.max(0, (parseFloat(lastUpdate.simTotal) || 0) - amt);
-            lastUpdate.reloadTotal = Math.max(0, (parseFloat(lastUpdate.reloadTotal) || 0) - amt);
-            lastUpdate.totalCapital = Math.max(0, (parseFloat(lastUpdate.totalCapital) || 0) - amt);
-          }
+    // v72: undo exactly what this credit did, on the update each step was POSTED into
+    // (it used to add everything to the latest update -> a false loss on one update and a
+    // false profit on another).
+    if (item.shopId && (parseFloat(item.amount) || 0) > 0) {
+      const amt = parseFloat(item.amount) || 0;
+      const touched = new Map();
+      // 1. SIM taken when the credit was given (a credit typed inside the Update form was already
+      //    counted by staff, so nothing was taken from a saved balance)
+      if (!item.updateId) {
+        const u1 = this._findPostedUpdate(item.shopId, item.timestamp);
+        if (u1 && this._adjustUpdateBalance(u1, item.network || 'dialog', amt)) touched.set(u1.id, u1);
+      }
+      // 2. Money that the settlement had put into a balance
+      if (item.status === 'paid' && item.settledDestination && item.settledDestination.type !== 'none') {
+        const dest = item.settledDestination;
+        const u2 = this._findPostedUpdate(item.shopId, item.settledAt);
+        if (u2) {
+          const target = dest.type === 'cash' ? 'cash' : dest.type === 'bank' ? 'bank:' + (dest.bankName || '') : (dest.simName || 'dialog');
+          if (this._adjustUpdateBalance(u2, target, -amt)) touched.set(u2.id, u2);
         }
-
-        const prevUpdate = this.getLastUpdateBefore(item.shopId, lastUpdate.timestamp);
-        lastUpdate.comparison = this.calculateComparison(lastUpdate, prevUpdate);
-
+      }
+      if (touched.size) {
         const allUpdates = this.getUpdates(true);
-        const idx = allUpdates.findIndex(u => u.id === lastUpdate.id);
-        if (idx !== -1) {
-          allUpdates[idx] = lastUpdate;
-          this.saveUpdates(allUpdates);
-          this._syncToFirebase('payment_tracker_updates', lastUpdate.id, lastUpdate);
-        }
+        touched.forEach(u => {
+          const idx = allUpdates.findIndex(x => x.id === u.id);
+          if (idx !== -1) allUpdates[idx] = u;
+        });
+        this.saveUpdates(allUpdates);
+        touched.forEach(u => this._syncToFirebase('payment_tracker_updates', u.id, u));
       }
     }
 
@@ -2014,9 +2022,9 @@ const DB = {
     credits = credits.filter(c => c.id !== creditId && !this._isIdDeleted('credit', c.id));
     this.saveCredits(credits);
 
-    // 2.5 Refresh credit snapshot after credit removal
+    // 2.5 Refresh profit/loss after credit removal
     if (item.shopId) {
-      this._refreshLastUpdateCreditSnapshot(item.shopId);
+      this._afterLedgerChange(item.shopId);
     }
 
     // 3. Mark tombstone in Firestore (soft delete) so other devices instantly purge it
@@ -2028,12 +2036,14 @@ const DB = {
     };
     this._syncToFirebase('payment_tracker_updates', 'cred_' + creditId, tombstone);
 
-    // 4. Delete all docId variants from Firestore
-    this._deleteFromFirebase('payment_tracker_updates', 'cred_' + creditId);
-    this._deleteFromFirebase('payment_tracker_updates', creditId);
+    // 4. Delete the OTHER docId variants from Firestore. v71: the 'cred_' + id doc is NOT deleted
+    // any more — deleting it right after writing the tombstone erased the tombstone, so other
+    // devices never learned about the deletion.
+    if (creditId !== 'cred_' + creditId) this._syncToFirebase('payment_tracker_updates', creditId, tombstone);
     const bareCred = creditId.replace(/^cred_/, '');
-    this._deleteFromFirebase('payment_tracker_updates', 'cred_cred_' + bareCred);
-    this._deleteFromFirebase('payment_tracker_updates', bareCred);
+    // never delete the doc that now holds the tombstone
+    if (('cred_cred_' + bareCred) !== ('cred_' + creditId)) this._deleteFromFirebase('payment_tracker_updates', 'cred_cred_' + bareCred);
+    if (bareCred !== creditId && bareCred !== ('cred_' + creditId)) this._deleteFromFirebase('payment_tracker_updates', bareCred);
     return true;
   },
 
@@ -2064,7 +2074,7 @@ const DB = {
 
   // ---- Router Reload Expenses ----
   getRouterExpenses(shopId = null) {
-    let list = this._getStorage(this.ROUTER_EXPENSES_KEY, []);
+    let list = (this._getStorage(this.ROUTER_EXPENSES_KEY, []) || []).filter(r => r && !r.deleted);
     if (shopId && shopId !== 'all') {
       const isMain = this.isMainShop(shopId);
       list = list.filter(r => r.shopId === shopId || (isMain && !r.shopId));
@@ -2133,20 +2143,32 @@ const DB = {
       }
     }
 
+    if (item.shopId) this._afterLedgerChange(item.shopId);
     return item;
   },
 
   deleteRouterExpense(id) {
     let list = this.getRouterExpenses(null);
+    const target = list.find(r => r.id === id);
     list = list.filter(r => r.id !== id);
     this.saveRouterExpenses(list);
-    this._deleteFromFirebase('payment_tracker_updates', 'routerexp_' + id);
+    // v72: give back what the router entry had taken from the balance (on the update it was posted into)
+    if (target && !target.updateId && target.shopId && (target.deductSource === 'cash' || target.deductSource === 'sim')) {
+      const u = this._findPostedUpdate(target.shopId, target.timestamp);
+      const amt = parseFloat(target.amount) || 0;
+      if (u && amt > 0 && this._adjustUpdateBalance(u, target.deductSource === 'cash' ? 'cash' : (target.network || 'dialog'), amt)) {
+        this._saveAdjustedUpdate(u, target.shopId);
+      }
+    }
+    // v71: tombstone instead of hard delete so every device removes it
+    this._syncToFirebase('payment_tracker_updates', 'routerexp_' + id, { id, deleted: true, deletedAt: new Date().toISOString() });
+    if (target) this._afterLedgerChange(target.shopId);
     return true;
   },
 
   // ---- Distributor Top-ups Received ----
   getDistributorTopups(shopId = null) {
-    let list = this._getStorage(this.DISTRIBUTOR_TOPUPS_KEY, []);
+    let list = (this._getStorage(this.DISTRIBUTOR_TOPUPS_KEY, []) || []).filter(t => t && !t.deleted);
     if (shopId && shopId !== 'all') {
       const isMain = this.isMainShop(shopId);
       list = list.filter(t => t.shopId === shopId || (isMain && !t.shopId));
@@ -2170,7 +2192,7 @@ const DB = {
       amount: parseFloat(data.amount) || 0,
       addToBalance: !!data.addToBalance,
       timestamp: data.timestamp || now.toISOString(),
-      date: data.date || now.toISOString().split('T')[0],
+      date: data.date || this.getTodayDate(),
       note: (data.note || '').trim()
     };
     item.docType = 'distributor_topup';
@@ -2233,14 +2255,25 @@ const DB = {
       }
     }
 
+    if (item.shopId) this._afterLedgerChange(item.shopId);
     return item;
   },
 
   deleteDistributorTopup(id) {
     let list = this.getDistributorTopups(null);
+    const target = list.find(t => t.id === id);
     list = list.filter(t => t.id !== id);
     this.saveDistributorTopups(list);
-    this._deleteFromFirebase('payment_tracker_updates', 'topup_' + id);
+    // v72: take back a top-up that had been added to the balance
+    if (target && !target.updateId && target.shopId && target.addToBalance) {
+      const u = this._findPostedUpdate(target.shopId, target.timestamp);
+      const amt = parseFloat(target.amount) || 0;
+      if (u && amt > 0 && this._adjustUpdateBalance(u, target.networkOrBank || 'dialog', -amt)) {
+        this._saveAdjustedUpdate(u, target.shopId);
+      }
+    }
+    this._syncToFirebase('payment_tracker_updates', 'topup_' + id, { id, deleted: true, deletedAt: new Date().toISOString() });
+    if (target) this._afterLedgerChange(target.shopId);
     return true;
   },
 
@@ -2628,7 +2661,7 @@ const DB = {
 
   // ---- Daily Expenses & Owner Wallet ----
   getExpenses(shopId = null, date = null) {
-    let list = this._getStorage(this.EXPENSES_KEY, []);
+    let list = (this._getStorage(this.EXPENSES_KEY, []) || []).filter(e => e && !e.deleted);
     if (shopId && shopId !== 'all') {
       const isMain = this.isMainShop(shopId);
       list = list.filter(e => e.shopId === shopId || (isMain && (!e.shopId || e.shopId === 'main')));
@@ -2664,7 +2697,7 @@ const DB = {
       description: (data.description || '').trim(),
       paidFrom: data.paidFrom || 'cash', // 'cash', 'bank', 'personal'
       deductFromBalance: !!data.deductFromBalance,
-      date: data.date || now.toISOString().split('T')[0],
+      date: data.date || this.getTodayDate(),
       timestamp: data.timestamp || now.toISOString()
     };
     item.docType = 'expense';
@@ -2690,7 +2723,9 @@ const DB = {
         if (idx !== -1) {
           allUpdates[idx] = lastUpdate;
           this.saveUpdates(allUpdates);
+          this._syncToFirebase('payment_tracker_updates', lastUpdate.id, lastUpdate);
         }
+        this._afterLedgerChange(data.shopId);
       }
     }
 
@@ -2699,9 +2734,18 @@ const DB = {
 
   deleteExpense(id) {
     let list = this.getExpenses(null);
+    const target = list.find(e => e.id === id);
     list = list.filter(e => e.id !== id);
     this.saveExpenses(list);
-    this._deleteFromFirebase('payment_tracker_updates', 'exp_' + id);
+    // v72: an expense that was deducted from the reload cash is given back on that update
+    if (target && target.deductFromBalance && (target.paidFrom || 'cash') === 'cash' && target.shopId) {
+      const u = this._findPostedUpdate(target.shopId, target.timestamp);
+      const amt = parseFloat(target.amount) || 0;
+      if (u && amt > 0 && this._adjustUpdateBalance(u, 'cash', amt)) {
+        this._saveAdjustedUpdate(u, target.shopId);
+      }
+    }
+    this._syncToFirebase('payment_tracker_updates', 'exp_' + id, { id, deleted: true, deletedAt: new Date().toISOString() });
     return true;
   },
 
@@ -2737,35 +2781,447 @@ const DB = {
   },
 
   _applyCreditSnapshotToUpdate(u) {
+    // v71: credit snapshots are reconstructed by the ledger engine (see _getShopLedger)
     if (!u || !u.shopId) return u;
     const physicalCapital = this.extractValues(u).totalCapital;
-    const custPending = this.getCreditsStats ? (this.getCreditsStats(u.shopId).totalPending || 0) : 0;
-    const repPending = this.getRepCreditsStats ? (this.getRepCreditsStats(u.shopId).totalPending || 0) : 0;
-    u.customerCreditsPending = custPending;
-    u.repCreditsPending = repPending;
-    u.grossCapital = physicalCapital + custPending;
-    u.netCapital = u.grossCapital - repPending;
+    u.customerCreditsPending = u.customerCreditsPending || 0;
+    u.repCreditsPending = u.repCreditsPending || 0;
+    u.grossCapital = physicalCapital + u.customerCreditsPending;
+    u.netCapital = u.grossCapital - u.repCreditsPending;
     return u;
   },
 
   _refreshLastUpdateCreditSnapshot(shopId) {
     if (!shopId) return null;
+    this._afterLedgerChange(shopId);
     const lastUpdate = this.getLastUpdate(shopId);
-    if (!lastUpdate) return null;
-    this._applyCreditSnapshotToUpdate(lastUpdate);
-    const prevUpdate = this.getLastUpdateBefore(shopId, lastUpdate.timestamp);
-    lastUpdate.comparison = this.calculateComparison(lastUpdate, prevUpdate);
-    const allUpdates = this.getUpdates(true);
-    const idx = allUpdates.findIndex(u => u.id === lastUpdate.id);
-    if (idx !== -1) {
-      allUpdates[idx] = lastUpdate;
-      this.saveUpdates(allUpdates);
-      this._syncToFirebase('payment_tracker_updates', lastUpdate.id, lastUpdate);
-    }
+    if (lastUpdate) this._syncToFirebase('payment_tracker_updates', lastUpdate.id, lastUpdate);
     return lastUpdate;
   },
 
+  // ================================================================
+  // LEDGER ENGINE (v71) — reconstructs pending customer / rep credits
+  // and posted adjustments for every update from the records' own
+  // timestamps, so profit/loss never depends on stale snapshots.
+  //
+  // Rule: an event that was POSTED into the "last update" at the time
+  // (addCredit, settle to cash/bank/sim, rep credit added to SIM,
+  // router deduct, top-up added to balance, device payment to drawer)
+  // belongs to that update. An event that was NOT posted shows up in the
+  // staff's count at the NEXT update, so it belongs to the next one.
+  // ================================================================
+  _ledgerVersion: 0,
+  _ledgerCache: null,
+
+  _ts(v) {
+    const t = Date.parse(v);
+    return isNaN(t) ? null : t;
+  },
+
+  _resolveShopIdForUpdate(u) {
+    if (u && u.shopId) return u.shopId;
+    const main = this.getMainShop ? this.getMainShop() : null;
+    return main ? main.id : null;
+  },
+
+  _getShopLedger(shopId) {
+    if (!shopId) return null;
+    if (!this._ledgerCache || this._ledgerCache.version !== this._ledgerVersion) {
+      this._ledgerCache = { version: this._ledgerVersion, byShop: new Map() };
+    }
+    if (this._ledgerCache.byShop.has(shopId)) return this._ledgerCache.byShop.get(shopId);
+
+    const updates = this.getUpdatesForShop(shopId).slice().reverse(); // oldest -> newest
+    const N = updates.length;
+    const ts = updates.map(u => this._ts(u.timestamp) || 0);
+    const idIndex = new Map();
+    updates.forEach((u, i) => idIndex.set(u.id, i));
+
+    // P(t): index of the last update taken at or before t (-1 if none)
+    const P = (t) => {
+      let lo = 0, hi = N - 1, ans = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (ts[mid] <= t) { ans = mid; lo = mid + 1; } else { hi = mid - 1; }
+      }
+      return ans;
+    };
+    // First update index whose figures reflect an event at time t
+    const at = (t, posted) => {
+      if (t === null) return 0;
+      const p = P(t);
+      return posted ? Math.max(p, 0) : p + 1;
+    };
+
+    const size = N + 2; // index N = an update not yet saved (live preview)
+    const custD = new Array(size).fill(0);
+    const repD = new Array(size).fill(0);
+    const routers = new Array(size).fill(0);
+    const topups = new Array(size).fill(0);
+    const extIn = new Array(size).fill(0);
+    const ownerW = new Array(size).fill(0);   // v72: owner drawings taken from the reload balance (not a loss)
+    const otherExp = new Array(size).fill(0); // v72: other expenses taken from the reload balance (info)
+    const addRange = (arr, start, end, amt) => {
+      start = Math.max(0, Math.min(start, N + 1));
+      end = Math.max(0, Math.min(end, N + 1));
+      if (end <= start) return;
+      arr[start] += amt;
+      arr[end] -= amt;
+    };
+
+    // Customer reload credits (receivables)
+    (this.getCredits(shopId, true) || []).forEach(c => {
+      const amt = parseFloat(c.amount) || 0;
+      if (amt <= 0) return;
+      let start;
+      if (c.updateId && idIndex.has(c.updateId)) start = idIndex.get(c.updateId);
+      else start = at(this._ts(c.timestamp), true);
+      let end = N + 1;
+      if (c.status === 'paid') {
+        const st = this._ts(c.settledAt);
+        if (st === null) return; // legacy paid record without a date: treat as never pending
+        const posted = !(c.settledDestination && c.settledDestination.type === 'none');
+        end = at(st, posted);
+      }
+      addRange(custD, start, end, amt);
+    });
+
+    // Rep reload credits (payables)
+    (this.getRepCredits(shopId, true) || []).forEach(r => {
+      if (!r || r.deleted || r.purchaseType === 'cash') return;
+      const amt = parseFloat(r.amount) || 0;
+      if (amt <= 0) return;
+      const start = at(this._ts(r.timestamp || r.takenDate), r.addToSimBalance === true);
+      let end = N + 1;
+      if (r.status === 'settled') {
+        const st = this._ts(r.settledAt || r.paidDate);
+        if (st === null) return;
+        end = at(st, (r.paidFrom || 'cash') !== 'none' && r.postedToBalance !== false);
+      }
+      addRange(repD, start, end, amt);
+    });
+
+    // Stand-alone router reloads (in-form ones live in update.adjustments)
+    (this.getRouterExpenses(shopId) || []).forEach(r => {
+      if (!r || r.deleted || r.updateId) return;
+      const amt = parseFloat(r.amount) || 0;
+      if (amt <= 0) return;
+      const idx = at(this._ts(r.timestamp), !!(r.deductSource && r.deductSource !== 'none'));
+      if (idx <= N) routers[idx] += amt;
+    });
+
+    // Stand-alone distributor top-ups
+    (this.getDistributorTopups(shopId) || []).forEach(t => {
+      if (!t || t.deleted || t.updateId) return;
+      const amt = parseFloat(t.amount) || 0;
+      if (amt <= 0) return;
+      const idx = at(this._ts(t.timestamp), !!t.addToBalance);
+      if (idx <= N) topups[idx] += amt;
+    });
+
+    // Device-credit (phone) collections posted into the reload cash drawer
+    (this.getDeviceCredits(shopId) || []).forEach(dc => {
+      (dc.payments || []).forEach(p => {
+        if (!p || !p.postedToDrawer) return;
+        const amt = parseFloat(p.amount) || 0;
+        if (amt <= 0) return;
+        const idx = at(this._ts(p.postedAt), true);
+        if (idx <= N) extIn[idx] += amt;
+      });
+    });
+
+    // v72: expenses that were deducted from the reload balance (posted into the last update)
+    (this.getExpenses(shopId) || []).forEach(e => {
+      if (!e || e.deleted || !e.deductFromBalance || (e.paidFrom || 'cash') !== 'cash') return;
+      const amt = parseFloat(e.amount) || 0;
+      if (amt <= 0) return;
+      const idx = at(this._ts(e.timestamp), true);
+      if (idx > N) return;
+      if (e.category === 'owner_drawing') ownerW[idx] += amt;
+      else otherExp[idx] += amt;
+    });
+
+    const cust = new Array(size).fill(0);
+    const rep = new Array(size).fill(0);
+    let a = 0, b = 0;
+    for (let i = 0; i < size; i++) {
+      a += custD[i]; b += repD[i];
+      cust[i] = Math.round(a * 100) / 100;
+      rep[i] = Math.round(b * 100) / 100;
+    }
+
+    const ledger = { shopId, updates, idIndex, N, cust, rep, routers, topups, extIn, ownerW, otherExp };
+    this._ledgerCache.byShop.set(shopId, ledger);
+    return ledger;
+  },
+
+  _invalidateLedger() {
+    this._ledgerVersion++;
+  },
+
+  _sumAdj(u, totalKey, arrKey) {
+    const adj = u && u.adjustments;
+    if (!adj) return 0;
+    if (adj[totalKey] !== undefined && adj[totalKey] !== null) return parseFloat(adj[totalKey]) || 0;
+    return Array.isArray(adj[arrKey]) ? adj[arrKey].reduce((s, x) => s + (parseFloat(x.amount) || 0), 0) : 0;
+  },
+
+  // Credit-adjusted capital of an update at ledger position i
+  _netAt(u, i, L) {
+    const phys = this.extractValues(u).totalCapital;
+    const cust = L ? (L.cust[i] || 0) : 0;
+    const rep = L ? (L.rep[i] || 0) : 0;
+    return { phys, cust, rep, gross: phys + cust, net: phys + cust - rep };
+  },
+
   calculateComparison(currentUpdate, previousUpdate) {
+    try {
+      const shopId = this._resolveShopIdForUpdate(currentUpdate);
+      const L = shopId ? this._getShopLedger(shopId) : null;
+      if (L) {
+        const ci = L.idIndex.has(currentUpdate.id) ? L.idIndex.get(currentUpdate.id) : L.N;
+        let pi = -1;
+        if (previousUpdate) {
+          pi = L.idIndex.has(previousUpdate.id) ? L.idIndex.get(previousUpdate.id) : -1;
+        }
+        if (!previousUpdate || pi >= 0) {
+          return this._compareAt(currentUpdate, ci, previousUpdate, pi, L);
+        }
+      }
+    } catch (e) {
+      console.warn('Ledger comparison fallback:', e);
+    }
+    return this._calculateComparisonLegacy(currentUpdate, previousUpdate);
+  },
+
+  _compareAt(currentUpdate, ci, previousUpdate, pi, L) {
+    const curr = this.extractValues(currentUpdate);
+    const cN = this._netAt(currentUpdate, ci, L);
+    const typeOf = (d) => Math.abs(d) < 0.5 ? 'neutral' : (d > 0 ? 'profit' : 'loss');
+    const creditsGiven = this._sumAdj(currentUpdate, 'creditsTotal', 'credits');
+    const routerExpenses = this._sumAdj(currentUpdate, 'routersTotal', 'routerExpenses') + (L.routers[ci] || 0);
+    const topupsReceived = this._sumAdj(currentUpdate, 'topupsTotal', 'distributorTopups') + (L.topups[ci] || 0);
+    const externalIn = L.extIn[ci] || 0;
+    const ownerWithdrawals = (L.ownerW && L.ownerW[ci]) || 0;
+    const otherExpenses = (L.otherExp && L.otherExp[ci]) || 0;
+
+    if (!previousUpdate) {
+      return {
+        isFirst: true,
+        sim: { current: curr.simTotal, previous: 0, diff: 0, type: 'neutral' },
+        bank: { current: curr.bankTotal, previous: 0, diff: 0, type: 'neutral' },
+        cash: { current: curr.totalCash, previous: 0, diff: 0, type: 'neutral' },
+        reload: { current: curr.reloadTotal, previous: 0, diff: 0, type: 'neutral' },
+        mobileRental: { current: curr.bankTotal, previous: 0, diff: 0, type: 'neutral' },
+        physical: { current: curr.totalCapital, previous: 0, diff: 0, type: 'neutral' },
+        overall: { current: cN.net, previous: 0, diff: 0, type: 'neutral' },
+        net: { current: cN.net, previous: 0, customerCredits: cN.cust, repCredits: cN.rep },
+        adjustments: { credits: 0, creditsGiven, routers: 0, routerExpense: routerExpenses, otherExpenses, ownerWithdrawals, topups: topupsReceived + externalIn, externalIn },
+        tradingResult: 0
+      };
+    }
+
+    const prev = this.extractValues(previousUpdate);
+    const pN = this._netAt(previousUpdate, pi, L);
+    const simDiff = curr.simTotal - prev.simTotal;
+    const bankDiff = curr.bankTotal - prev.bankTotal;
+    const cashDiff = curr.totalCash - prev.totalCash;
+    const reloadDiff = curr.reloadTotal - prev.reloadTotal;
+    const physicalDiff = curr.totalCapital - prev.totalCapital;
+    // Net movement of receivables minus payables between the two updates
+    const creditMove = (cN.cust - pN.cust) - (cN.rep - pN.rep);
+    const inflows = topupsReceived + externalIn;
+    // v72: Router reload is a REAL expense of the shop -> it reduces the profit, and is shown as
+    // "Router Expense" (not hidden, not an unexplained loss). Owner drawings taken from the reload
+    // balance are not a loss -> added back.
+    const adjustedDiff = Math.round((physicalDiff + creditMove + ownerWithdrawals - inflows) * 100) / 100;
+    const tradingResult = Math.round((adjustedDiff + routerExpenses + otherExpenses) * 100) / 100;
+
+    return {
+      isFirst: false,
+      previousUpdateTime: previousUpdate.timestamp,
+      sim: { current: curr.simTotal, previous: prev.simTotal, diff: simDiff, type: typeOf(simDiff) },
+      bank: { current: curr.bankTotal, previous: prev.bankTotal, diff: bankDiff, type: typeOf(bankDiff) },
+      cash: { current: curr.totalCash, previous: prev.totalCash, diff: cashDiff, type: typeOf(cashDiff) },
+      reload: { current: curr.reloadTotal, previous: prev.reloadTotal, diff: reloadDiff, type: typeOf(reloadDiff) },
+      mobileRental: { current: curr.bankTotal, previous: prev.bankTotal, diff: bankDiff, type: 'neutral' },
+      physical: { current: curr.totalCapital, previous: prev.totalCapital, diff: physicalDiff, type: typeOf(physicalDiff) },
+      overall: {
+        current: curr.totalCapital + creditMove + ownerWithdrawals,
+        previous: prev.totalCapital + inflows,
+        diff: adjustedDiff,
+        type: typeOf(adjustedDiff)
+      },
+      // Reload business result BEFORE router/other expenses (for the breakdown)
+      tradingResult,
+      net: { current: cN.net, previous: pN.net, customerCredits: cN.cust, repCredits: cN.rep },
+      adjustments: {
+        credits: Math.round(creditMove * 100) / 100, // net credit movement (receivables - payables)
+        creditsGiven,
+        routers: 0,                    // v72: no longer added back
+        routerExpense: routerExpenses, // shown as an expense line
+        otherExpenses,
+        ownerWithdrawals,
+        topups: inflows,
+        externalIn
+      }
+    };
+  },
+
+  // Recompute every update's comparison + credit snapshot for one shop (local only)
+  _recomputeShopComparisons(shopId, persist = true) {
+    if (!shopId) return;
+    const L = this._getShopLedger(shopId);
+    if (!L || L.N === 0) return;
+    for (let i = 0; i < L.N; i++) {
+      const u = L.updates[i];
+      const n = this._netAt(u, i, L);
+      u.customerCreditsPending = n.cust;
+      u.repCreditsPending = n.rep;
+      u.grossCapital = n.gross;
+      u.netCapital = n.net;
+      u.comparison = this._compareAt(u, i, i > 0 ? L.updates[i - 1] : null, i - 1, L);
+    }
+    if (persist) {
+      const v = this._ledgerVersion;
+      this.saveUpdates(this.getUpdates(true));
+      // the objects were mutated in place; ledger arrays are still valid
+      if (this._ledgerCache) this._ledgerCache.version = this._ledgerVersion;
+      void v;
+    }
+  },
+
+  _recomputeAllComparisons() {
+    try {
+      const ids = new Set(this.getShops(true).map(s => s.id));
+      const main = this.getMainShop ? this.getMainShop() : null;
+      this.getUpdates(true).forEach(u => { if (u.shopId) ids.add(u.shopId); });
+      ids.forEach(id => this._recomputeShopComparisons(id, false));
+      if (main) this._recomputeShopComparisons(main.id, false);
+      this.saveUpdates(this.getUpdates(true));
+      if (this._ledgerCache) this._ledgerCache.version = this._ledgerVersion;
+    } catch (e) {
+      console.warn('Recompute comparisons failed:', e);
+    }
+  },
+
+  _afterLedgerChange(shopId) {
+    try {
+      this._invalidateLedger();
+      if (shopId) this._recomputeShopComparisons(shopId, true);
+    } catch (e) {
+      console.warn('Ledger refresh failed:', e);
+    }
+  },
+
+  // Live preview for the update form (an update that is not yet saved)
+  previewOverallDiff(shopId, physicalCapital, formCreditsTotal = 0, formRoutersTotal = 0, formTopupsTotal = 0) {
+    const L = this._getShopLedger(shopId);
+    if (!L || L.N === 0) return null;
+    const prev = L.updates[L.N - 1];
+    const pN = this._netAt(prev, L.N - 1, L);
+    const cust = (L.cust[L.N] || 0) + (parseFloat(formCreditsTotal) || 0);
+    const rep = L.rep[L.N] || 0;
+    const creditMove = (cust - pN.cust) - (rep - pN.rep);
+    const routers = (parseFloat(formRoutersTotal) || 0) + (L.routers[L.N] || 0);
+    const inflows = (parseFloat(formTopupsTotal) || 0) + (L.topups[L.N] || 0) + (L.extIn[L.N] || 0);
+    const ownerW = (L.ownerW && L.ownerW[L.N]) || 0;
+    const otherExp = (L.otherExp && L.otherExp[L.N]) || 0;
+    const diff = (physicalCapital - pN.phys) + creditMove + ownerW - inflows; // v72: router = expense
+    return {
+      diff: Math.round(diff * 100) / 100,
+      tradingResult: Math.round((diff + routers + otherExp) * 100) / 100,
+      routerExpense: routers,
+      otherExpenses: otherExp,
+      ownerWithdrawals: ownerW,
+      prevNet: pN.net, net: physicalCapital + cust - rep, customerCredits: cust, repCredits: rep
+    };
+  },
+
+  // Profit / loss for a date range = sum of each update's adjusted difference
+  getPLForRange(shopId, startDate, endDate) {
+    const shopIds = (shopId && shopId !== 'all') ? [shopId] : this.getShops(false).map(s => s.id);
+    let net = 0, simNet = 0, bankNet = 0, cashNet = 0, count = 0;
+    let routerExpense = 0, otherExpenses = 0, ownerWithdrawals = 0, tradingResult = 0;
+    shopIds.forEach(sid => {
+      const L = this._getShopLedger(sid);
+      if (!L) return;
+      for (let i = 1; i < L.N; i++) {
+        const u = L.updates[i];
+        if (startDate && u.date < startDate) continue;
+        if (endDate && u.date > endDate) continue;
+        const c = this._compareAt(u, i, L.updates[i - 1], i - 1, L);
+        net += c.overall.diff;
+        tradingResult += c.tradingResult || 0;
+        routerExpense += c.adjustments.routerExpense || 0;
+        otherExpenses += c.adjustments.otherExpenses || 0;
+        ownerWithdrawals += c.adjustments.ownerWithdrawals || 0;
+        simNet += c.sim.diff;
+        bankNet += c.bank.diff;
+        cashNet += c.cash.diff;
+        count++;
+      }
+    });
+    net = Math.round(net * 100) / 100;
+    const r2 = v => Math.round(v * 100) / 100;
+    return { net, simNet, bankNet, cashNet, count, tradingResult: r2(tradingResult), routerExpense: r2(routerExpense), otherExpenses: r2(otherExpenses), ownerWithdrawals: r2(ownerWithdrawals) };
+  },
+
+  // v72: the update an event was POSTED into = last update taken at or before the event time
+  _findPostedUpdate(shopId, ts) {
+    const t = this._ts(ts);
+    if (!shopId || t === null) return null;
+    const L = this._getShopLedger(shopId);
+    if (!L || !L.N) return null;
+    let found = null;
+    for (let i = 0; i < L.N; i++) {
+      if ((this._ts(L.updates[i].timestamp) || 0) <= t) found = L.updates[i]; else break;
+    }
+    return found;
+  },
+
+  // v72: add (+) or remove (-) an amount on one balance of an update, keeping all totals in step
+  _adjustUpdateBalance(u, target, delta) {
+    if (!u || !delta) return false;
+    const add = (obj, key) => { obj[key] = Math.max(0, (parseFloat(obj[key]) || 0) + delta); };
+    const tgt = String(target || '').toLowerCase().trim();
+    if (!u.reload) u.reload = {};
+    if (tgt === 'cash') {
+      add(u.reload, 'cashInDrawer'); add(u.reload, 'total');
+      add(u, 'cashInDrawer'); add(u, 'reloadTotal');
+    } else if (tgt === 'bank' || tgt.startsWith('bank:')) {
+      if (!u.mobileRental || !Array.isArray(u.mobileRental.banks) || !u.mobileRental.banks.length) return false;
+      const name = tgt.startsWith('bank:') ? tgt.slice(5).trim() : '';
+      const b = name ? u.mobileRental.banks.find(x => (x.bank || '').toLowerCase() === name) : u.mobileRental.banks[0];
+      if (!b) return false;
+      add(b, 'accountAmount'); add(b, 'total');
+      add(u.mobileRental, 'totalAccountAmount'); add(u.mobileRental, 'grandTotal');
+      add(u, 'bankTotal');
+    } else {
+      const simKey = (tgt === 'ez cash' || tgt === 'ezcash') ? 'ezcash' : (tgt || 'dialog');
+      const key = u.reload[simKey] !== undefined ? simKey : 'dialog';
+      add(u.reload, key); add(u.reload, 'simTotal'); add(u.reload, 'total');
+      add(u, 'simTotal'); add(u, 'reloadTotal');
+    }
+    add(u, 'totalCapital');
+    return true;
+  },
+
+  _saveAdjustedUpdate(u, shopId) {
+    const all = this.getUpdates(true);
+    const idx = all.findIndex(x => x.id === u.id);
+    if (idx === -1) return;
+    all[idx] = u;
+    this.saveUpdates(all);
+    this._afterLedgerChange(shopId);
+    this._syncToFirebase('payment_tracker_updates', u.id, u);
+  },
+
+  _localDateStr(d) {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  },
+
+  _calculateComparisonLegacy(currentUpdate, previousUpdate) {
     const curr = this.extractValues(currentUpdate);
     const creditsGiven = currentUpdate?.adjustments?.creditsTotal || (Array.isArray(currentUpdate?.adjustments?.credits) ? currentUpdate.adjustments.credits.reduce((s, c) => s + (parseFloat(c.amount) || 0), 0) : 0);
     const routerExpenses = currentUpdate?.adjustments?.routersTotal || (Array.isArray(currentUpdate?.adjustments?.routerExpenses) ? currentUpdate.adjustments.routerExpenses.reduce((s, r) => s + (parseFloat(r.amount) || 0), 0) : 0);
@@ -2911,8 +3367,9 @@ const DB = {
         totalSim += vals.simTotal;
         totalCash += vals.totalCash;
 
-        if (lastUpdate.comparison && !lastUpdate.comparison.isFirst) {
-          const c = lastUpdate.comparison;
+        const freshComp = this.calculateComparison(lastUpdate, this.getLastUpdateBefore(shop.id, lastUpdate.timestamp));
+        if (freshComp && !freshComp.isFirst) {
+          const c = freshComp;
           const od = c.overall?.diff || 0;
           const rd = c.reload?.diff || 0;
           const bd = c.bank?.diff || c.mobileRental?.diff || 0;
@@ -3060,72 +3517,41 @@ const DB = {
   },
 
   getStatsForPeriod(shopId, period) {
-    let updates = shopId ? this.getUpdatesForShop(shopId) : this.getUpdates(false);
-    
+    // v71: local (Sri Lanka) dates instead of UTC, correct "All Shops" totals (previously the
+    // first update of one shop was compared with the last update of another), and profit/loss
+    // = sum of each update's ledger-adjusted difference.
     const now = new Date();
-    let startDate = '';
-    
+    const today = this._localDateStr(now);
+    let startDate = null, endDate = null;
     if (period === 'today') {
-      startDate = now.toISOString().split('T')[0];
+      startDate = today; endDate = today;
     } else if (period === 'yesterday') {
-      const y = new Date(now);
-      y.setDate(y.getDate() - 1);
-      const yDate = y.toISOString().split('T')[0];
-      updates = updates.filter(u => u.date === yDate);
+      const y = new Date(now); y.setDate(y.getDate() - 1);
+      startDate = endDate = this._localDateStr(y);
     } else if (period === 'week') {
-      const d = new Date(now);
-      d.setDate(d.getDate() - d.getDay()); // Sunday
-      startDate = d.toISOString().split('T')[0];
+      const d = new Date(now); d.setDate(d.getDate() - d.getDay()); // Sunday
+      startDate = this._localDateStr(d);
     } else if (period === 'month') {
       startDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
     } else if (period === 'year') {
       startDate = `${now.getFullYear()}-01-01`;
     }
-    
-    if (period !== 'all' && period !== 'yesterday') {
-      updates = updates.filter(u => u.date >= startDate);
-    }
 
-    if (updates.length === 0) {
-      return { net: 0, type: 'neutral', totalProfit: 0, totalLoss: 0, simNet: 0, bankNet: 0, cashNet: 0 };
-    }
-
-    // Sort chronologically (oldest to newest)
-    const sorted = [...updates].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
-    const firstUpdate = sorted[0];
-    const lastUpdate = sorted[sorted.length - 1];
-
-    const baseline = this.getLastUpdateBefore(shopId || firstUpdate.shopId, firstUpdate.timestamp);
-    const openingVals = baseline ? this.extractValues(baseline) : this.extractValues(firstUpdate);
-    const closingVals = this.extractValues(lastUpdate);
-
-    let creditsTotal = 0;
-    let routersTotal = 0;
-    let topupsTotal = 0;
-    sorted.forEach(u => {
-      creditsTotal += u.adjustments?.creditsTotal || 0;
-      routersTotal += u.adjustments?.routersTotal || 0;
-      topupsTotal += u.adjustments?.topupsTotal || 0;
-    });
-
-    const simNet = closingVals.simTotal - openingVals.simTotal;
-    const bankNet = closingVals.bankTotal - openingVals.bankTotal;
-    const cashNet = closingVals.totalCash - openingVals.totalCash;
-
-    // True Net Operating Profit/Loss across the period (using Net Capital when credit snapshots exist)
-    const closeBase = closingVals.hasCreditSnapshot ? closingVals.netCapital : closingVals.totalCapital;
-    const openBase = openingVals.hasCreditSnapshot ? openingVals.netCapital : openingVals.totalCapital;
-    const net = (closeBase + creditsTotal + routersTotal) - (openBase + topupsTotal);
+    const r = this.getPLForRange(shopId || null, startDate, endDate);
+    const net = r.net;
     const type = Math.abs(net) < 1 ? 'neutral' : (net > 0 ? 'profit' : 'loss');
-
     return {
       net,
       type,
       totalProfit: net > 0 ? net : 0,
       totalLoss: net < 0 ? Math.abs(net) : 0,
-      simNet,
-      bankNet,
-      cashNet
+      simNet: r.simNet,
+      bankNet: r.bankNet,
+      cashNet: r.cashNet,
+      tradingResult: r.tradingResult,
+      routerExpense: r.routerExpense,
+      otherExpenses: r.otherExpenses,
+      ownerWithdrawals: r.ownerWithdrawals
     };
   },
 
@@ -3352,7 +3778,8 @@ const DB = {
     };
     credits.unshift(newCredit);
     this.saveDeviceCredits(credits);
-    this._syncToFirebase('payment_tracker_updates', 'devcred_' + newCredit.id, { ...newCredit, docType: 'device_credit' });
+    // v71: size-safe payload (photos trimmed if the 1MB Firestore limit would be exceeded)
+    this._syncToFirebase('payment_tracker_updates', 'devcred_' + newCredit.id, this._buildCloudDeviceCreditPayload(newCredit));
     return newCredit;
   },
 
@@ -3394,6 +3821,25 @@ const DB = {
       }).catch(() => {});
     }
     return ok;
+  },
+
+  // v71: customer credits entered inside the Update form were saved on the entering device only.
+  // Upload the ones the cloud does not have yet (never overwrites an existing cloud record).
+  async syncLocalFormCreditsToCloud() {
+    if (!window.FS) return 0;
+    let pushed = 0;
+    const list = this.getCredits(null, true).filter(c => c && c.id && c.updateId && !c.deleted);
+    for (const c of list) {
+      try {
+        if (this._isIdDeleted('credit', c.id)) continue;
+        const docId = 'cred_' + c.id;
+        const snap = await window.FS.collection('payment_tracker_updates').doc(docId).get().catch(() => null);
+        if (!snap || snap.exists) continue;
+        await window.FS.collection('payment_tracker_updates').doc(docId).set(JSON.parse(JSON.stringify({ ...c, docType: 'credit' })));
+        pushed++;
+      } catch (e) {}
+    }
+    return pushed;
   },
 
   async syncAllLocalDeviceCreditsToCloud() {
@@ -3472,8 +3918,11 @@ const DB = {
     credits[idx].signature = signatureDataUrl;
     credits[idx].signedAt = new Date().toISOString();
     credits[idx].agreementLanguage = lang;
+    credits[idx].updatedAt = new Date().toISOString();
     this.saveDeviceCredits(credits);
-    this._syncToFirebase('payment_tracker_updates', 'devcred_' + id, { ...credits[idx], docType: 'device_credit' });
+    // v71: the full record (with 4 photos) could exceed Firestore's 1MB limit, so the signature
+    // never reached other devices. The trimmed payload keeps the signature (photos go first).
+    this._syncToFirebase('payment_tracker_updates', 'devcred_' + id, this._buildCloudDeviceCreditPayload(credits[idx]));
     return credits[idx];
   },
 
@@ -3522,12 +3971,17 @@ const DB = {
     const pAmount = parseFloat(paymentData.amount) || 0;
     if (pAmount <= 0) return credit;
 
+    const destType = paymentData.destination || 'none';
+    const targetUpdate = (destType === 'cash' && credit.shopId) ? this.getLastUpdate(credit.shopId) : null;
     const payment = {
-      id: 'pay_' + Date.now(),
+      id: 'pay_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
       date: paymentData.date || this.getTodayDate(),
       amount: pAmount,
       note: paymentData.note?.trim() || '',
-      cashier: paymentData.cashier || ''
+      cashier: paymentData.cashier || '',
+      destination: destType,
+      postedToDrawer: !!targetUpdate,
+      postedAt: targetUpdate ? new Date().toISOString() : ''
     };
 
     if (!Array.isArray(credit.payments)) credit.payments = [];
@@ -3546,6 +4000,26 @@ const DB = {
     credit.updatedAt = new Date().toISOString();
 
     this.saveDeviceCredits(credits);
+
+    // v71: put the instalment into the shop's cash drawer (same as Full Settlement) so the
+    // next reload update does not show the phone money as reload profit
+    if (targetUpdate) {
+      const lu = targetUpdate;
+      if (!lu.reload) lu.reload = {};
+      lu.reload.cashInDrawer = (parseFloat(lu.reload.cashInDrawer) || 0) + pAmount;
+      lu.reload.total = (parseFloat(lu.reload.total) || 0) + pAmount;
+      lu.cashInDrawer = (parseFloat(lu.cashInDrawer) || 0) + pAmount;
+      lu.totalCapital = (parseFloat(lu.totalCapital) || 0) + pAmount;
+      const allUpdates = this.getUpdates(true);
+      const uIdx = allUpdates.findIndex(u => u.id === lu.id);
+      if (uIdx !== -1) {
+        allUpdates[uIdx] = lu;
+        this.saveUpdates(allUpdates);
+        this._afterLedgerChange(credit.shopId);
+        this._syncToFirebase('payment_tracker_updates', lu.id, lu);
+      }
+    }
+
     const syncDoc = this._buildCloudDeviceCreditPayload(credit);
     this._syncToFirebase('payment_tracker_updates', 'devcred_' + id, syncDoc);
     if (String(id).startsWith('dc_')) {
@@ -3566,14 +4040,20 @@ const DB = {
     const note = paymentInfo.note || 'Full Settlement';
     const destType = paymentInfo.destination?.type || 'cash';
 
+    const settleTargetUpdate = (destType === 'cash' && remaining > 0 && credit.shopId) ? this.getLastUpdate(credit.shopId) : null;
     if (remaining > 0) {
       if (!Array.isArray(credit.payments)) credit.payments = [];
+      const nowIso = new Date().toISOString();
       credit.payments.push({
-        id: 'pay_' + Date.now(),
+        id: 'pay_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
         date: date,
         amount: remaining,
         note: note,
-        cashier: cashier
+        cashier: cashier,
+        destination: destType,
+        // v71: lets the ledger treat this phone money as a cash inflow, not reload profit
+        postedToDrawer: !!settleTargetUpdate,
+        postedAt: settleTargetUpdate ? nowIso : ''
       });
     }
 
@@ -3587,8 +4067,8 @@ const DB = {
     this.saveDeviceCredits(credits);
 
     // 2. Put funds into cash drawer if destination is cash
-    if (destType === 'cash' && remaining > 0 && credit.shopId) {
-      const lastUpdate = this.getLastUpdate(credit.shopId);
+    if (settleTargetUpdate) {
+      const lastUpdate = settleTargetUpdate;
       if (lastUpdate) {
         if (!lastUpdate.reload) lastUpdate.reload = {};
         lastUpdate.reload.cashInDrawer = (parseFloat(lastUpdate.reload.cashInDrawer) || 0) + remaining;
@@ -3601,6 +4081,7 @@ const DB = {
         if (idx !== -1) {
           allUpdates[idx] = lastUpdate;
           this.saveUpdates(allUpdates);
+          this._afterLedgerChange(credit.shopId);
           this._syncToFirebase('payment_tracker_updates', lastUpdate.id, lastUpdate);
         }
       }
@@ -3675,12 +4156,15 @@ const DB = {
     let settledCount = 0;
 
     credits.forEach(c => {
-      totalLoanValue += (c.totalPrice || 0);
-      const paid = (c.downPayment || 0) + (c.payments || []).reduce((s, p) => s + (parseFloat(p.amount) || 0), 0);
+      // v71: values synced from older versions can be strings ("45000") -> always parse
+      const price = parseFloat(c.totalPrice) || 0;
+      const bal = parseFloat(c.balanceDue) || 0;
+      totalLoanValue += price;
+      const paid = (parseFloat(c.downPayment) || 0) + (c.payments || []).reduce((s, p) => s + (parseFloat(p.amount) || 0), 0);
       totalCollected += paid;
-      totalOutstanding += (c.balanceDue || 0);
+      totalOutstanding += bal;
 
-      if (c.balanceDue <= 0.01 || c.status === 'settled') {
+      if (bal <= 0.01 || c.status === 'settled') {
         settledCount++;
       } else {
         activeCount++;
@@ -3812,7 +4296,7 @@ const DB = {
   // ================================================================
   getRepCredits(shopId = null, includeSettled = true) {
     try {
-      let list = this._getStorage(this.REP_CREDITS_KEY, []);
+      let list = (this._getStorage(this.REP_CREDITS_KEY, []) || []).filter(r => r && !r.deleted);
       if (shopId && shopId !== 'all') {
         const isMain = this.isMainShop(shopId);
         list = list.filter(r => r.shopId === shopId || (isMain && !r.shopId));
@@ -3860,6 +4344,7 @@ const DB = {
       dueDate: dueDate,
       creditDays: creditDays,
       purchaseType: purchaseType, // 'cash' or 'credit'
+      addToSimBalance: !isCash && !!data.addToSimBalance, // v71: needed by the ledger engine
       status: isCash ? 'settled' : (data.status || 'pending'), // 'pending' or 'settled'
       paidAmount: isCash ? (parseFloat(data.amount) || 0) : (parseFloat(data.paidAmount) || 0),
       paidDate: isCash ? takenDate : (data.paidDate || ''),
@@ -3918,13 +4403,16 @@ const DB = {
         if (idx !== -1) {
           allUpdates[idx] = lastUpdate;
           this.saveUpdates(allUpdates);
+          this._afterLedgerChange(item.shopId);
+          this._syncToFirebase('payment_tracker_updates', lastUpdate.id, lastUpdate);
         }
       }
     }
 
-    // Always refresh credit snapshot on lastUpdate so Net Capital reflects pending Rep Credit immediately
+    // v71: the ledger engine decides which update carries the liability:
+    // added to SIM now -> last update; not added -> the next update (when staff count the SIM)
     if (item.shopId) {
-      this._refreshLastUpdateCreditSnapshot(item.shopId);
+      this._afterLedgerChange(item.shopId);
     }
 
     return item;
@@ -3975,16 +4463,27 @@ const DB = {
             lastUpdate.mobileRental.grandTotal = lastUpdate.mobileRental.banks.reduce((s, x) => s + (parseFloat(x.total) || 0), 0);
             lastUpdate.bankTotal = lastUpdate.mobileRental.grandTotal;
             lastUpdate.totalCapital = (parseFloat(lastUpdate.reloadTotal) || 0) + (parseFloat(lastUpdate.bankTotal) || 0);
+          } else {
+            // v71: bank not found in the last update -> nothing was deducted; the payment
+            // will show in the next count, so the ledger must not treat it as posted
+            item.postedToBalance = false;
+            this.saveRepCredits(list);
+            this._syncToFirebase('payment_tracker_updates', item.id, item);
           }
+        } else if (paidFrom !== 'none') {
+          item.postedToBalance = false;
+          this.saveRepCredits(list);
         }
         const allUpdates = this.getUpdates(true);
         const idx = allUpdates.findIndex(u => u.id === lastUpdate.id);
         if (idx !== -1) {
           allUpdates[idx] = lastUpdate;
           this.saveUpdates(allUpdates);
+          this._afterLedgerChange(item.shopId);
+          this._syncToFirebase('payment_tracker_updates', lastUpdate.id, lastUpdate);
         }
       }
-      this._refreshLastUpdateCreditSnapshot(item.shopId);
+      this._afterLedgerChange(item.shopId);
     }
 
     return item;
@@ -3995,9 +4494,9 @@ const DB = {
     const target = list.find(r => r.id === id);
     list = list.filter(r => r.id !== id);
     this.saveRepCredits(list);
-    this._deleteFromFirebase('payment_tracker_updates', id);
+    this._syncToFirebase('payment_tracker_updates', id, { id, deleted: true, deletedAt: new Date().toISOString() });
     if (target && target.shopId) {
-      this._refreshLastUpdateCreditSnapshot(target.shopId);
+      this._afterLedgerChange(target.shopId);
     }
     return true;
   },
@@ -4096,7 +4595,7 @@ const DB = {
 
   // ---- Bank Deposits & Cash Outs ----
   getBankTransactions(shopId = null, date = null) {
-    let list = this._getStorage(this.BANK_TRANSACTIONS_KEY, []);
+    let list = (this._getStorage(this.BANK_TRANSACTIONS_KEY, []) || []).filter(t => t && !t.deleted);
     if (shopId && shopId !== 'all') {
       const isMain = this.isMainShop(shopId);
       list = list.filter(t => t.shopId === shopId || (isMain && (!t.shopId || t.shopId === 'main')));
@@ -4141,7 +4640,7 @@ const DB = {
     let list = this.getBankTransactions(null);
     list = list.filter(t => t.id !== id);
     this.saveBankTransactions(list);
-    this._deleteFromFirebase('payment_tracker_updates', id);
+    this._syncToFirebase('payment_tracker_updates', id, { id, deleted: true, deletedAt: new Date().toISOString() });
     return true;
   },
 

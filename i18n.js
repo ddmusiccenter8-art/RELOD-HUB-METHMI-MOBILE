@@ -7,6 +7,10 @@ const I18N = {
 
   translations: {
     en: {
+      // v73: keys that were missing (raw key text was shown on screen)
+      'nav_reload': 'Reloads',
+      'devcred_active': 'Active Loans',
+      'shift_evening_close_title': 'Evening Shift Close & POS Tally',
       // Shift, Charts & Expenses
       'btn_whatsapp': 'Share WhatsApp',
       'btn_print_pdf': 'Print / PDF',
@@ -377,6 +381,10 @@ const I18N = {
       'btn_save_payment': '💾 Record Payment'
     },
     si: {
+      // v73: keys that were missing (raw key text was shown on screen)
+      'nav_reload': 'රීලෝඩ්',
+      'devcred_active': 'ක්‍රියාත්මක ණය',
+      'shift_evening_close_title': 'සවස ෂිෆ්ට් වසා දැමීම සහ POS ගැලපීම',
       // Shift, Charts & Expenses
       'btn_whatsapp': 'WhatsApp යවන්න',
       'btn_print_pdf': 'මුද්‍රණය / PDF',
@@ -747,6 +755,10 @@ const I18N = {
       'btn_save_payment': '💾 ගෙවීම සුරකින්න'
     },
     ta: {
+      // v73: keys that were missing (raw key text was shown on screen)
+      'nav_reload': 'ரீலோட்',
+      'devcred_active': 'செயலில் உள்ள கடன்கள்',
+      'shift_evening_close_title': 'மாலை ஷிஃப்ட் முடிவு & POS கணக்கு',
       // Sidebar
       'app_title': 'கடை ட்ராக்கர்',
       'nav_dashboard': 'முகப்பு',
@@ -1079,7 +1091,11 @@ const I18N = {
   },
 
   t(key) {
-    return this.get(key);
+    // v73: return '' for an unknown key so callers' `|| 'fallback'` text shows instead of the raw key
+    const dict = this.translations[this.currentLang] || {};
+    if (dict[key]) return dict[key];
+    const en = this.translations.en || {};
+    return en[key] || '';
   },
 
   translatePage() {
