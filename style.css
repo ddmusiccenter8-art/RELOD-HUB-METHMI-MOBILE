@@ -3313,3 +3313,226 @@ img, video, canvas, svg { max-width: 100%; }
   .scanner-container { aspect-ratio: 16 / 10; }
   .scanner-status-pill { font-size: 0.66rem; padding: 3px 10px; }
 }
+
+/* ================================================================
+   v75: 💎 CRYSTAL GLASS THEME  (body.theme-crystal — default)
+   Frosted, see-through crystal panels floating over a soft aurora.
+   Switch back to the old look with the theme selector (🌌 Classic).
+   ================================================================ */
+body.theme-crystal {
+  --bg-primary: #060a1c;
+  --bg-secondary: rgba(14, 20, 48, 0.55);
+  --bg-card: rgba(255, 255, 255, 0.075);
+  --bg-glass: rgba(255, 255, 255, 0.085);
+  --bg-glass-hover: rgba(255, 255, 255, 0.14);
+  --border-glass: rgba(255, 255, 255, 0.2);
+  --border-glass-hover: rgba(186, 230, 253, 0.6);
+  --text-primary: #f8fbff;
+  --text-secondary: #c3cdea;
+  --text-muted: #8f9cc2;
+  --crystal-edge: rgba(255, 255, 255, 0.32);
+  --crystal-shine: linear-gradient(140deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.04) 38%, rgba(255, 255, 255, 0.02) 62%, rgba(186, 230, 253, 0.08) 100%);
+  --crystal-shadow: 0 10px 34px -8px rgba(2, 4, 20, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.38), inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+  --shadow-sm: var(--crystal-shadow);
+  --shadow-md: 0 16px 40px -10px rgba(2, 4, 20, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 0 0 1px rgba(186, 230, 253, 0.18);
+  background: #060a1c;
+}
+
+/* Aurora + crystal light behind everything (fixed layers: works on iPhone too) */
+body.theme-crystal::before,
+body.theme-crystal::after {
+  content: '';
+  display: block !important; /* the classic theme hides its orbs on phones */
+  position: fixed;
+  top: 0; left: 0; right: 0; bottom: 0;
+  width: auto; height: auto;
+  border-radius: 0;
+  filter: none;
+  opacity: 1;
+  animation: none;
+  transform: none;
+  z-index: -2;
+  pointer-events: none;
+}
+body.theme-crystal::before {
+  background:
+    radial-gradient(38vmax 30vmax at 12% 18%, rgba(56, 189, 248, 0.42), transparent 62%),
+    radial-gradient(34vmax 30vmax at 88% 12%, rgba(167, 139, 250, 0.40), transparent 60%),
+    radial-gradient(40vmax 34vmax at 78% 86%, rgba(244, 114, 182, 0.30), transparent 62%),
+    radial-gradient(36vmax 30vmax at 18% 88%, rgba(45, 212, 191, 0.30), transparent 60%),
+    linear-gradient(160deg, #0a1030 0%, #070b22 45%, #0b0a26 100%);
+}
+body.theme-crystal::after {
+  z-index: -1;
+  opacity: 0.55;
+  background:
+    linear-gradient(115deg, transparent 0 46%, rgba(255, 255, 255, 0.05) 46.4% 47.2%, transparent 47.6% 100%),
+    linear-gradient(65deg, transparent 0 60%, rgba(255, 255, 255, 0.04) 60.3% 61.2%, transparent 61.6% 100%),
+    linear-gradient(140deg, transparent 0 22%, rgba(186, 230, 253, 0.05) 22.3% 23%, transparent 23.4% 100%);
+}
+
+/* ---- Crystal panels ---- */
+body.theme-crystal .card,
+body.theme-crystal #dashAnalyticsChartCard,
+body.theme-crystal #topQuickActionCard {
+  background-color: rgba(255, 255, 255, 0.07);
+  background-image: var(--crystal-shine);
+  border: 1px solid var(--border-glass);
+  border-top-color: var(--crystal-edge);
+  border-left-color: rgba(255, 255, 255, 0.26);
+  box-shadow: var(--crystal-shadow);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+}
+body.theme-crystal #dashAnalyticsChartCard { background: rgba(255, 255, 255, 0.07) !important; border: 1px solid var(--border-glass) !important; box-shadow: var(--crystal-shadow) !important; }
+body.theme-crystal .card:hover {
+  border-color: var(--border-glass-hover);
+  box-shadow: var(--shadow-md);
+}
+
+body.theme-crystal .sidebar {
+  background: rgba(255, 255, 255, 0.06);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.10), rgba(255, 255, 255, 0.02));
+  border-right: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.08), 8px 0 30px -10px rgba(2, 4, 20, 0.5);
+  backdrop-filter: blur(28px) saturate(170%);
+  -webkit-backdrop-filter: blur(28px) saturate(170%);
+}
+body.theme-crystal .nav-links a.active {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.20), rgba(125, 211, 252, 0.12)) !important;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 6px 18px -6px rgba(56, 189, 248, 0.45);
+}
+body.theme-crystal .nav-links a:hover { background: rgba(255, 255, 255, 0.10); }
+
+/* ---- Modals: frosted crystal sheets ---- */
+body.theme-crystal .modal-overlay,
+body.theme-crystal .sub-modal-overlay {
+  background: rgba(6, 10, 30, 0.45);
+  backdrop-filter: blur(10px) saturate(130%);
+  -webkit-backdrop-filter: blur(10px) saturate(130%);
+}
+body.theme-crystal .modal,
+body.theme-crystal .sub-modal {
+  background: rgba(22, 30, 66, 0.62);
+  background-image: linear-gradient(150deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.04) 40%, rgba(255, 255, 255, 0.02) 70%, rgba(196, 181, 253, 0.08) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  border-top-color: rgba(255, 255, 255, 0.45);
+  box-shadow: 0 30px 70px -12px rgba(2, 4, 20, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 0 0 1px rgba(186, 230, 253, 0.10);
+  backdrop-filter: blur(30px) saturate(170%);
+  -webkit-backdrop-filter: blur(30px) saturate(170%);
+}
+
+/* ---- Inputs: clear glass ---- */
+body.theme-crystal .form-input,
+body.theme-crystal .form-select,
+body.theme-crystal input.form-input,
+body.theme-crystal textarea {
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 1px 2px rgba(2, 4, 20, 0.25);
+}
+body.theme-crystal .form-input:focus,
+body.theme-crystal .form-select:focus,
+body.theme-crystal textarea:focus {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(125, 211, 252, 0.9);
+  box-shadow: 0 0 0 3px rgba(125, 211, 252, 0.28), inset 0 1px 2px rgba(2, 4, 20, 0.2);
+}
+body.theme-crystal select option { background: #141b3d; color: #f8fbff; }
+
+/* ---- Buttons: polished crystal ---- */
+body.theme-crystal .btn-primary {
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.95) 0%, rgba(129, 140, 248, 0.95) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 8px 22px -8px rgba(99, 102, 241, 0.7);
+  text-shadow: 0 1px 1px rgba(2, 4, 20, 0.35);
+}
+body.theme-crystal .btn-primary:hover {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 12px 28px -8px rgba(99, 102, 241, 0.85);
+  border-color: rgba(255, 255, 255, 0.7);
+}
+body.theme-crystal .btn-ghost,
+body.theme-crystal .btn-secondary {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+body.theme-crystal .btn-ghost:hover,
+body.theme-crystal .btn-secondary:hover { background: rgba(255, 255, 255, 0.15); }
+
+/* ---- Tables ---- */
+body.theme-crystal .data-table th,
+body.theme-crystal .data-table thead th {
+  background: rgba(255, 255, 255, 0.09) !important;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.2);
+}
+body.theme-crystal .data-table td { border-bottom-color: rgba(255, 255, 255, 0.08); }
+body.theme-crystal .data-table tbody tr:hover td { background: rgba(255, 255, 255, 0.05); }
+
+/* ---- Toasts ---- */
+body.theme-crystal .toast {
+  background: rgba(22, 30, 66, 0.7);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 14px 34px -10px rgba(2, 4, 20, 0.7);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+}
+
+/* ---- Phone bars (top header + bottom navigation) ---- */
+@media (max-width: 768px) {
+  body.theme-crystal .mobile-top-header {
+    background: rgba(14, 20, 48, 0.5) !important;
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.10), rgba(255, 255, 255, 0.02)) !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.2) !important;
+    box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.06), 0 8px 24px -10px rgba(2, 4, 20, 0.6) !important;
+    backdrop-filter: blur(24px) saturate(170%) !important;
+    -webkit-backdrop-filter: blur(24px) saturate(170%) !important;
+  }
+  body.theme-crystal .mobile-bottom-nav {
+    background: rgba(14, 20, 48, 0.5) !important;
+    background-image: linear-gradient(0deg, rgba(255, 255, 255, 0.04), rgba(255, 255, 255, 0.12)) !important;
+    border-top: 1px solid rgba(255, 255, 255, 0.24) !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 -10px 30px -12px rgba(2, 4, 20, 0.6) !important;
+    backdrop-filter: blur(24px) saturate(170%) !important;
+    -webkit-backdrop-filter: blur(24px) saturate(170%) !important;
+  }
+  body.theme-crystal .sidebar {
+    background: rgba(14, 20, 48, 0.72);
+    backdrop-filter: blur(26px) saturate(170%);
+    -webkit-backdrop-filter: blur(26px) saturate(170%);
+  }
+  /* lighter blur on phones = smooth scrolling on cheaper Androids */
+  body.theme-crystal .card { backdrop-filter: blur(14px) saturate(150%); -webkit-backdrop-filter: blur(14px) saturate(150%); }
+}
+
+/* Theme selector next to the language selector */
+.theme-selector {
+  background: var(--bg-glass);
+  color: var(--text-primary);
+  border: 1px solid var(--border-glass);
+  padding: 4px 6px;
+  border-radius: 6px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  outline: none;
+}
+
+/* Accessibility: users who ask for less transparency get solid crystal panels */
+@media (prefers-reduced-transparency: reduce) {
+  body.theme-crystal .card, body.theme-crystal .modal, body.theme-crystal .sub-modal, body.theme-crystal .sidebar {
+    background-color: rgba(20, 28, 62, 0.96);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+@media print {
+  body.theme-crystal::before, body.theme-crystal::after { display: none !important; }
+  body.theme-crystal .card, body.theme-crystal .modal { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+}

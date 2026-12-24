@@ -109,14 +109,14 @@ const App = {
   },
 
   checkVersionUpdate() {
-    const CURRENT_VERSION = '74.0';
+    const CURRENT_VERSION = '76.0';
     try {
       const lastVersion = this.safeLsGet('spt_app_version');
       if (lastVersion !== CURRENT_VERSION) {
         this.safeLsSet('spt_app_version', CURRENT_VERSION);
         if (lastVersion && 'caches' in window) {
           caches.keys().then(keys => {
-            return Promise.all(keys.filter(k => k !== 'shop-tracker-v74.0').map(k => caches.delete(k)));
+            return Promise.all(keys.filter(k => k !== 'shop-tracker-v76.0').map(k => caches.delete(k)));
           });
         }
       }
@@ -136,7 +136,7 @@ const App = {
           await reg.unregister();
         }
       }
-      this.safeLsSet('spt_app_version', '74.0');
+      this.safeLsSet('spt_app_version', '76.0');
     } catch (e) {
       console.warn('Cache clear error:', e);
     }
@@ -5319,7 +5319,7 @@ const App = {
           </div>
           <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:0.82rem; color:var(--text-primary); margin-top:8px;">
             <input type="checkbox" id="repRecordDrawerExpense" checked style="accent-color:#10b981; width:16px; height:16px;">
-            <span>${isSi ? 'ලාච්චුවේ මුදලින් ගෙවූ බව ලාච්චු වාර්තාවට / දෛනික වියදම් වලට සටහන් කරන්න' : 'Record as cash drawer payout / daily expense'}</span>
+            <span>${isSi ? 'ලාච්චුවෙන් ගෙවූ මුදල SIM ශේෂයට මාරු කරන්න (ලාච්චුව −, SIM +). ලාභයක් හෝ වියදමක් නොවේ.' : 'Move this amount from the cash drawer to the SIM balance (drawer −, SIM +). Not a profit, not an expense.'}</span>
           </label>
         </div>
 
@@ -6194,6 +6194,9 @@ Thank you! - ${shopName}`;
     this.showModal(
       isSi ? '📥 ලැබුණු ස්ටොක් / ඩිස්ට්‍රිබියුටර් තැන්පතු (Distributor Stock Top-up)' : '📥 Distributor Stock Top-up',
       `
+      <div style="background:rgba(245,158,11,0.10); border:1px solid rgba(245,158,11,0.35); border-radius:var(--radius-sm); padding:9px 12px; margin-bottom:12px; font-size:0.8rem; line-height:1.45; color:var(--text-primary);">
+        ⚠️ ${isSi ? 'මෙතන දාන්න ඕන <b>පිටින් ලැබුණු මුදල් / ස්ටොක්</b> විතරයි (උදා: owner දාපු float). <b>ලාච්චුවෙන් ගෙවලා Rep ගෙන් ගත්ත reload මෙතන දාන්න එපා</b>. ඒවා "Rep Reload, Cash" එකෙන් දාන්න.' : 'Only money/stock received from <b>outside</b> (e.g. owner float). <b>Do not enter Rep reloads paid from the drawer here</b>. Use "Rep Reload, Cash" for those.'}
+      </div>
       ${shopSelectHtml}
       <div class="form-group" style="margin-bottom:12px;">
         <label class="form-label">${isSi ? 'Distributor / Depositor Name (ලබාදුන් පාර්ශ්වය) *' : 'Distributor / Depositor Name *'}</label>
@@ -6223,7 +6226,7 @@ Thank you! - ${shopName}`;
       </div>
       <div class="form-group">
         <label class="form-label">${isSi ? 'Note / Reference (සටහන / රිසිට්පත් අංකය)' : 'Note / Reference'}</label>
-        <input type="text" id="quickTopupNote" class="form-input" placeholder="${isSi ? 'උදා: Invoice #12345, Cash paid to sales rep' : 'e.g. Invoice #12345, Cash paid to sales rep'}">
+        <input type="text" id="quickTopupNote" class="form-input" placeholder="${isSi ? 'උදා: Invoice #12345, Owner float' : 'e.g. Invoice #12345, Owner float'}">
       </div>
       `,
       [

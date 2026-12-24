@@ -16,7 +16,7 @@
   <!-- v73: home-screen icon for iPhone/iPad and browser tab icon -->
   <link rel="apple-touch-icon" href="icon.png">
   <link rel="icon" type="image/png" href="icon.png">
-  <meta name="theme-color" content="#1a1c23">
+  <meta name="theme-color" content="#0a1030">
   
   <!-- Preconnect and Fast Font Loading -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -25,9 +25,25 @@
   <link rel="preconnect" href="https://cdn.jsdelivr.net">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Noto+Sans+Sinhala:wght@300;400;500;600;700&display=swap" rel="stylesheet">
   
-  <link rel="stylesheet" href="style.css?v=74.0">
+  <link rel="stylesheet" href="style.css?v=76.0">
 </head>
 <body data-page="dashboard">
+  <!-- v75: 💎 Crystal Glass theme (default) - applied before anything is drawn, no flash -->
+  <script>
+    (function () {
+      var t = 'crystal';
+      try { t = localStorage.getItem('spt_theme') || 'crystal'; } catch (e) {}
+      if (t === 'crystal') document.body.classList.add('theme-crystal');
+      window.setAppTheme = function (v) {
+        try { localStorage.setItem('spt_theme', v); } catch (e) {}
+        document.body.classList.toggle('theme-crystal', v === 'crystal');
+        document.querySelectorAll('.theme-selector').forEach(function (s) { s.value = v; });
+      };
+      document.addEventListener('DOMContentLoaded', function () {
+        document.querySelectorAll('.theme-selector').forEach(function (s) { s.value = t; });
+      });
+    })();
+  </script>
 
   <!-- Mobile Hamburger -->
   <button class="hamburger" id="hamburgerBtn" aria-label="Menu">☰</button>
@@ -85,6 +101,15 @@
             <option value="ta">🇱🇰 தமிழ்</option>
           </select>
         </div>
+      </div>
+
+      <!-- v75: theme selector -->
+      <div style="display:flex; align-items:center; gap:8px; margin:-4px 4px 12px;">
+        <span style="font-size:0.72rem; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Theme</span>
+        <select class="theme-selector" title="Theme" onchange="window.setAppTheme(this.value)" style="flex:1;">
+          <option value="crystal">💎 Crystal Glass</option>
+          <option value="classic">🌌 Classic Cyber</option>
+        </select>
       </div>
 
       <!-- Shop Selector & Add Button -->
@@ -1308,10 +1333,10 @@
   <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-firestore.js"></script>
   
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <script src="i18n.js?v=74.0"></script>
-  <script src="firebase-init.js?v=74.0"></script>
-  <script src="data.js?v=74.0"></script>
-  <script src="app.js?v=74.0"></script>
+  <script src="i18n.js?v=76.0"></script>
+  <script src="firebase-init.js?v=76.0"></script>
+  <script src="data.js?v=76.0"></script>
+  <script src="app.js?v=76.0"></script>
   
   <!-- Register Service Worker -->
   <script>
@@ -1331,7 +1356,7 @@
       });
 
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('sw.js?v=74.0').then(reg => {
+        navigator.serviceWorker.register('sw.js?v=76.0').then(reg => {
           reg.update();
           reg.addEventListener('updatefound', () => {
             const newWorker = reg.installing;

@@ -748,7 +748,7 @@ const DB = {
 
       // Merge and save expenses
       if (expenses.length > 0) {
-        const curExp = this.getExpenses();
+        const curExp = this._allExpenses();
         const map = new Map();
         curExp.forEach(e => map.set(e.id, e));
         expenses.forEach(e => map.set(e.id, { ...(map.get(e.id) || {}), ...e }));
@@ -947,8 +947,14 @@ const DB = {
         this._dualSave(this.BANK_TRANSACTIONS_KEY, merged);
       }
 
+      // v76: fix old cash Rep purchases once, only on fresh server data
+      let repMigrated = false;
+      if (!(snapshot && snapshot.metadata && snapshot.metadata.fromCache)) {
+        repMigrated = this._migrateRepCashExpenses();
+      }
+
       // v71: rebuild every shop's profit/loss from the merged records
-      if (ledgerTouched || credits.length > 0 || repCredits.length > 0 || routerExpenses.length > 0 ||
+      if (repMigrated || expenses.length > 0 || ledgerTouched || credits.length > 0 || repCredits.length > 0 || routerExpenses.length > 0 ||
           distributorTopups.length > 0 || devCredits.length > 0) {
         this._invalidateLedger();
         this._recomputeAllComparisons();
@@ -2660,7 +2666,13 @@ const DB = {
   },
 
   // ---- Daily Expenses & Owner Wallet ----
+  // v76: cash Rep reload purchases are cash -> SIM transfers, not expenses. They stay saved
+  // (never deleted) but are hidden from expense lists/totals. Use _allExpenses for saving.
   getExpenses(shopId = null, date = null) {
+    return this._allExpenses(shopId, date).filter(e => !e.repTransfer);
+  },
+
+  _allExpenses(shopId = null, date = null) {
     let list = (this._getStorage(this.EXPENSES_KEY, []) || []).filter(e => e && !e.deleted);
     if (shopId && shopId !== 'all') {
       const isMain = this.isMainShop(shopId);
@@ -2687,7 +2699,7 @@ const DB = {
   },
 
   addExpense(data) {
-    const list = this.getExpenses(null);
+    const list = this._allExpenses(null);
     const now = new Date();
     const item = {
       id: 'exp_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5),
@@ -2733,10 +2745,16 @@ const DB = {
   },
 
   deleteExpense(id) {
-    let list = this.getExpenses(null);
+    let list = this._allExpenses(null);
     const target = list.find(e => e.id === id);
     list = list.filter(e => e.id !== id);
     this.saveExpenses(list);
+    if (target && target.repTransfer) {
+      // v76: undo the whole cash -> SIM transfer on its update
+      this._reverseRepTransfer(target.shopId, target.transferUpdateId, target.transferSimKey, parseFloat(target.amount) || 0, target.timestamp);
+      this._syncToFirebase('payment_tracker_updates', 'exp_' + id, { id, deleted: true, deletedAt: new Date().toISOString() });
+      return true;
+    }
     // v72: an expense that was deducted from the reload cash is given back on that update
     if (target && target.deductFromBalance && (target.paidFrom || 'cash') === 'cash' && target.shopId) {
       const u = this._findPostedUpdate(target.shopId, target.timestamp);
@@ -2932,7 +2950,7 @@ const DB = {
 
     // v72: expenses that were deducted from the reload balance (posted into the last update)
     (this.getExpenses(shopId) || []).forEach(e => {
-      if (!e || e.deleted || !e.deductFromBalance || (e.paidFrom || 'cash') !== 'cash') return;
+      if (!e || e.deleted || e.repTransfer || !e.deductFromBalance || (e.paidFrom || 'cash') !== 'cash') return;
       const amt = parseFloat(e.amount) || 0;
       if (amt <= 0) return;
       const idx = at(this._ts(e.timestamp), true);
@@ -3215,6 +3233,65 @@ const DB = {
     this.saveUpdates(all);
     this._afterLedgerChange(shopId);
     this._syncToFirebase('payment_tracker_updates', u.id, u);
+  },
+
+  // v76: undo a cash -> SIM transfer (cash +X, SIM -X) on the update it was posted to
+  _reverseRepTransfer(shopId, updateId, simKey, amt, ts) {
+    if (!shopId || !(amt > 0)) return;
+    let u = updateId ? this.getUpdates(true).find(x => x.id === updateId) : null;
+    if (!u) u = this._findPostedUpdate(shopId, ts);
+    if (!u || !u.reload) return;
+    const k = String(simKey || 'dialog').toLowerCase().trim();
+    const key = (k === 'ez cash' || k === 'ezcash') ? 'ezcash' : (u.reload[k] !== undefined ? k : 'dialog');
+    if ((parseFloat(u.reload[key]) || 0) < amt) return; // SIM already used up: leave it, totals stay right
+    this._adjustUpdateBalance(u, key, -amt);
+    this._adjustUpdateBalance(u, 'cash', amt);
+    this._saveAdjustedUpdate(u, shopId);
+  },
+
+  // v76: old cash Rep purchases were saved as an "Other expense" that took cash out of the update
+  // but never put the reload on the SIM, so the next update showed a false profit.
+  // Turn each one (once) into a transfer: put the SIM +X back on the same update. Nothing is deleted;
+  // a backup of every record touched is kept first. Runs only on fresh cloud data.
+  _migrateRepCashExpenses() {
+    try {
+      const re = /^Rep Reload Purchase \((.+?) - .*\) \[Cash Paid\]/;
+      const all = this._allExpenses(null);
+      const todo = all.filter(e => e && !e.repTransfer && e.deductFromBalance &&
+        (e.paidFrom || 'cash') === 'cash' && re.test(e.description || '') && (parseFloat(e.amount) || 0) > 0);
+      if (!todo.length) return false;
+      const backupKey = 'spt_backup_v76_rep_transfer';
+      const backup = this._getStorage(backupKey, null) || { createdAt: new Date().toISOString(), expenses: [], updates: [] };
+      const touchedShops = new Set();
+      const now = new Date().toISOString();
+      todo.forEach(e => {
+        const amt = parseFloat(e.amount) || 0;
+        const simKey = re.exec(e.description)[1].toLowerCase().trim();
+        backup.expenses.push(JSON.parse(JSON.stringify(e)));
+        const u = e.shopId ? this._findPostedUpdate(e.shopId, e.timestamp) : null;
+        if (u) {
+          if (!backup.updates.some(b => b.id === u.id)) backup.updates.push(JSON.parse(JSON.stringify(u)));
+          this._adjustUpdateBalance(u, simKey, amt);
+          const ups = this.getUpdates(true);
+          const i = ups.findIndex(x => x.id === u.id);
+          if (i !== -1) { ups[i] = u; this.saveUpdates(ups); }
+          this._syncToFirebase('payment_tracker_updates', u.id, u);
+          e.transferUpdateId = u.id;
+        }
+        e.repTransfer = true;
+        e.transferSimKey = simKey;
+        e.repTransferMigratedAt = now;
+        this._syncToFirebase('payment_tracker_updates', 'exp_' + e.id, e);
+        if (e.shopId) touchedShops.add(e.shopId);
+      });
+      this._dualSave(backupKey, backup);
+      this.saveExpenses(all);
+      this._invalidateLedger();
+      return true;
+    } catch (err) {
+      console.error('v76 rep transfer migration error:', err);
+      return false;
+    }
   },
 
   _localDateStr(d) {
@@ -4367,21 +4444,27 @@ const DB = {
       network: item.network
     });
 
-    // If Cash purchase and requested to record as drawer expense deduction
-    if (isCash && data.recordDrawerExpense) {
+    // v76: a cash purchase from the Rep is paid from the drawer and the same amount lands on the SIM.
+    // It is a transfer (cash -X, SIM +X), never a profit and never an expense.
+    if (isCash && data.recordDrawerExpense && item.shopId && item.amount > 0) {
       try {
-        this.addExpense({
-          shopId: item.shopId,
-          amount: item.amount,
-          category: 'other',
-          description: `Rep Reload Purchase (${item.network} - ${item.repName}) [Cash Paid]`,
-          date: takenDate,
-          paymentMethod: 'cash',
-          deductFromDrawer: true,
-          deductFromBalance: true
-        });
+        const u = this.getLastUpdate(item.shopId);
+        const amt = item.amount;
+        const simKey = (item.network || 'dialog').toLowerCase().trim();
+        const cashNow = u ? (parseFloat(u.reload?.cashInDrawer ?? u.cashInDrawer) || 0) : 0;
+        if (u && cashNow >= amt) {
+          this._adjustUpdateBalance(u, 'cash', -amt);
+          this._adjustUpdateBalance(u, simKey, amt);
+          item.transferUpdateId = u.id;
+          item.transferSimKey = simKey;
+          const l2 = this.getRepCredits(null, true);
+          const i2 = l2.findIndex(r => r.id === item.id);
+          if (i2 !== -1) { l2[i2] = item; this.saveRepCredits(l2); }
+          this._syncToFirebase('payment_tracker_updates', item.id, item);
+          this._saveAdjustedUpdate(u, item.shopId);
+        }
       } catch (err) {
-        console.warn('Could not auto-add drawer expense for rep cash purchase:', err);
+        console.warn('Could not post rep cash transfer:', err);
       }
     }
 
@@ -4495,6 +4578,9 @@ const DB = {
     list = list.filter(r => r.id !== id);
     this.saveRepCredits(list);
     this._syncToFirebase('payment_tracker_updates', id, { id, deleted: true, deletedAt: new Date().toISOString() });
+    if (target && target.purchaseType === 'cash' && target.transferUpdateId) {
+      this._reverseRepTransfer(target.shopId, target.transferUpdateId, target.transferSimKey, parseFloat(target.amount) || 0, target.timestamp);
+    }
     if (target && target.shopId) {
       this._afterLedgerChange(target.shopId);
     }
@@ -4551,7 +4637,7 @@ const DB = {
       routerExpenses: this.getRouterExpenses(null),
       distributorTopups: this.getDistributorTopups(null),
       shifts: this.getShifts(null),
-      expenses: this.getExpenses(null),
+      expenses: this._allExpenses(null),
       repCredits: this.getRepCredits(null, true),
       savedReps: this.getSavedReps(),
       deviceCredits: this.getDeviceCredits(null),
