@@ -3536,3 +3536,44 @@ body.theme-crystal .toast {
   body.theme-crystal::before, body.theme-crystal::after { display: none !important; }
   body.theme-crystal .card, body.theme-crystal .modal { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
 }
+
+/* ===================================================
+   v78: Compact dashboard cards (smaller, tighter) - all themes, all screens
+   =================================================== */
+body[data-page="dashboard"] #overallCard { padding: 12px 16px !important; margin-bottom: 12px !important; }
+body[data-page="dashboard"] #overallCard .overall-label { font-size: 0.7rem; margin-bottom: 2px; }
+body[data-page="dashboard"] #overallCard .overall-value { font-size: 1.45rem !important; line-height: 1.15; }
+body[data-page="dashboard"] #overallCard .overall-type { font-size: 0.75rem; margin-top: 2px; }
+body[data-page="dashboard"] #overallCard > div[style*="margin-top:10px"] { margin-top: 6px !important; padding-top: 6px !important; }
+body[data-page="dashboard"] #overallCard > div[style*="margin-top:10px"] > div:first-child { font-size: 0.8rem !important; }
+body[data-page="dashboard"] #overallTotalCapital { font-size: 0.92rem !important; }
+body[data-page="dashboard"] #dashIndependentMargins { margin-top: 8px !important; padding-top: 8px !important; gap: 8px !important; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)) !important; }
+body[data-page="dashboard"] #dashIndependentMargins > div { padding: 5px 10px !important; }
+body[data-page="dashboard"] #dashIndependentMargins span { font-size: 0.74rem !important; }
+
+body[data-page="dashboard"] #periodSummaryCard { padding: 10px 16px !important; margin-bottom: 12px !important; }
+body[data-page="dashboard"] #periodSummaryCard > div:first-child { margin-bottom: 4px !important; }
+body[data-page="dashboard"] #periodSummaryCard > div:first-child > div { font-size: 0.75rem !important; }
+body[data-page="dashboard"] #dashPeriodSelector { padding: 3px 8px !important; font-size: 0.78rem !important; min-height: 0 !important; }
+body[data-page="dashboard"] #dashPeriodValue { font-size: 1.3rem !important; margin-bottom: 0 !important; line-height: 1.2; }
+body[data-page="dashboard"] #dashPeriodType { font-size: 0.72rem !important; }
+
+body[data-page="dashboard"] #summaryCards { gap: 10px !important; margin-bottom: 14px !important; grid-template-columns: repeat(auto-fill, minmax(165px, 1fr)) !important; }
+body[data-page="dashboard"] #summaryCards .card { padding: 10px 12px !important; border-radius: 12px; }
+body[data-page="dashboard"] #summaryCards .card-header { margin-bottom: 4px !important; }
+body[data-page="dashboard"] #summaryCards .card-title { font-size: 0.68rem !important; letter-spacing: 0.3px; }
+body[data-page="dashboard"] #summaryCards .card-icon { width: 26px !important; height: 26px !important; font-size: 0.85rem !important; border-radius: 7px; }
+body[data-page="dashboard"] #summaryCards .card-value { font-size: 1.05rem !important; margin-bottom: 3px !important; }
+body[data-page="dashboard"] #summaryCards .card-diff { font-size: 0.68rem !important; padding: 1px 8px !important; }
+
+body[data-page="dashboard"] #dashShiftStatusBanner,
+body[data-page="dashboard"] #dashDevCreditReminderBanner,
+body[data-page="dashboard"] #dashBranchBillsBanner { padding: 10px 14px !important; margin-bottom: 12px !important; }
+
+@media (max-width: 480px) {
+  body[data-page="dashboard"] #summaryCards { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 8px !important; }
+  body[data-page="dashboard"] #summaryCards .card { padding: 9px 10px !important; }
+  body[data-page="dashboard"] #summaryCards .card-value { font-size: 0.98rem !important; }
+  body[data-page="dashboard"] #summaryCards .card-icon { display: none !important; }
+  body[data-page="dashboard"] #overallCard .overall-value { font-size: 1.3rem !important; }
+}
