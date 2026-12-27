@@ -109,14 +109,14 @@ const App = {
   },
 
   checkVersionUpdate() {
-    const CURRENT_VERSION = '76.0';
+    const CURRENT_VERSION = '77.0';
     try {
       const lastVersion = this.safeLsGet('spt_app_version');
       if (lastVersion !== CURRENT_VERSION) {
         this.safeLsSet('spt_app_version', CURRENT_VERSION);
         if (lastVersion && 'caches' in window) {
           caches.keys().then(keys => {
-            return Promise.all(keys.filter(k => k !== 'shop-tracker-v76.0').map(k => caches.delete(k)));
+            return Promise.all(keys.filter(k => k !== 'shop-tracker-v77.0').map(k => caches.delete(k)));
           });
         }
       }
@@ -136,7 +136,7 @@ const App = {
           await reg.unregister();
         }
       }
-      this.safeLsSet('spt_app_version', '76.0');
+      this.safeLsSet('spt_app_version', '77.0');
     } catch (e) {
       console.warn('Cache clear error:', e);
     }
@@ -1593,6 +1593,7 @@ const App = {
 
     this.updatePeriodSummary(shopId);
     this.renderDevCreditReminderBanner();
+    this.renderBranchBillsBanner(); // v77
 
     const lastUpdate = DB.getLastUpdate(shopId);
     const today = DB.getTodayDate();
@@ -1884,7 +1885,7 @@ const App = {
         diff: adjNet,
         type: adjNet > 0 ? 'profit' : adjNet < 0 ? 'loss' : 'neutral',
         isAdj: true,
-        breakdown: `Credits (net): ${(adj.credits || 0) >= 0 ? '+' : ''}${DB.formatCurrency(adj.credits || 0)} | Top-ups/Inflows: -${DB.formatCurrency(adj.topups || 0)}${ownerW > 0 ? ` | 👤 Owner Drawing (අලාභයක් නොවේ): +${DB.formatCurrency(ownerW)}` : ''}`
+        breakdown: `Credits (net): ${(adj.credits || 0) >= 0 ? '+' : ''}${DB.formatCurrency(adj.credits || 0)}${Math.abs(adj.branchBills || 0) > 0.009 ? ` (🧾 Lesi Pay branch: ${(adj.branchBills || 0) >= 0 ? '+' : ''}${DB.formatCurrency(adj.branchBills)})` : ''} | Top-ups/Inflows: -${DB.formatCurrency(adj.topups || 0)}${ownerW > 0 ? ` | 👤 Owner Drawing (අලාභයක් නොවේ): +${DB.formatCurrency(ownerW)}` : ''}`
       });
     }
 
@@ -2677,10 +2678,31 @@ const App = {
     }
   },
 
+  // v77: tell staff how much of the cash they count belongs to Main (Lesi Pay bills) / is due from branches
+  _renderBranchBillUpdateHint(shopId) {
+    const el = document.getElementById('bbDrawerHint');
+    if (!el || !DB.getBranchBills) return;
+    const isSi = I18N.currentLang === 'si';
+    const pend = DB.getBranchBills(null).filter(b => b.status !== 'received');
+    const hold = pend.filter(b => b.branchShopId === shopId).reduce((s, b) => s + (parseFloat(b.amount) || 0), 0);
+    const recv = pend.filter(b => b.hubShopId === shopId).reduce((s, b) => s + (parseFloat(b.amount) || 0), 0);
+    if (hold <= 0 && recv <= 0) { el.style.display = 'none'; el.innerHTML = ''; return; }
+    const parts = [];
+    if (hold > 0) parts.push(isSi
+      ? `🧾 ලාච්චුවේ <b>Main එකේ Lesi Pay මුදල් ${DB.formatCurrency(hold)}</b> තියෙන්න ඕනේ. ඒකත් එක්කම ලාච්චුව ගණන් කරන්න, ඒක ලාභයක් ලෙස ගණන් වෙන්නේ නෑ.`
+      : `🧾 Your drawer should hold <b>${DB.formatCurrency(hold)} of Main's Lesi Pay money</b>. Count it with the drawer; it is not counted as profit.`);
+    if (recv > 0) parts.push(isSi
+      ? `🧾 Branch වලින් තවම ලැබෙන්න ඕන Lesi Pay මුදල් <b>${DB.formatCurrency(recv)}</b>. Lesi Pay balance එක අඩු වෙලා තිබුණත් ඒක පාඩුවක් නෙවෙයි.`
+      : `🧾 Still to receive from branches: <b>${DB.formatCurrency(recv)}</b>. The lower Lesi Pay balance is not a loss.`);
+    el.innerHTML = parts.join('<br>');
+    el.style.display = 'block';
+  },
+
   renderUpdateForm() {
     this.populateUpdateShopSelect();
     const shopId = DB.getActiveShopId();
     if (!shopId) return;
+    this._renderBranchBillUpdateHint(shopId); // v77
 
     const dateEl = document.getElementById('updateDateInput');
     if (dateEl && (!this.editingUpdateId || !dateEl.value)) {
@@ -5049,6 +5071,7 @@ const App = {
           </button>
         </div>
       `;
+      subFilterBarHtml = this._repPartialReviewHtml(shopId) + subFilterBarHtml; // v77
 
       if (list.length === 0) {
         container.innerHTML = `
@@ -5143,7 +5166,258 @@ const App = {
 
       html += `</tbody></table>`;
       container.innerHTML = html;
+    } else if (this.currentLedgerTab === 'branch_bills') {
+      container.innerHTML = this._branchBillsHtml(shopId);
     }
+  },
+
+  // ================= v77: Dialog Lesi Pay bills paid by the main hub for a branch =================
+  _bbShopName(id) {
+    const s = DB.getShop(id);
+    return s ? s.name : (id || '-');
+  },
+
+  showAddBranchBillModal(presetBranchId = null) {
+    const isSi = I18N.currentLang === 'si';
+    const main = DB.getMainShop();
+    if (!main) { this.showToast(isSi ? 'ප්‍රධාන සාප්පුව (Main) හොයාගන්න බෑ' : 'Main shop not found', 'error'); return; }
+    const branches = DB.getShops().filter(s => s.id !== main.id);
+    if (!branches.length) { this.showToast(isSi ? 'Branch කිසිවක් නැත' : 'No branches found', 'error'); return; }
+    const locked = this.isBranchCashier() ? this.lockedBranchId : null;
+    const pre = locked || presetBranchId || (DB.getActiveShopId() !== main.id ? DB.getActiveShopId() : '') || branches[0].id;
+    const branchField = locked
+      ? `<div style="padding:10px 14px; background:rgba(2,132,199,0.1); border:1px solid rgba(2,132,199,0.3); border-radius:var(--radius-sm); font-weight:700; color:var(--accent-blue);">🏪 ${this._bbShopName(locked)} <span style="font-size:0.75rem; color:var(--accent-gold);">🔒</span></div>
+         <input type="hidden" id="bbBranch" value="${locked}">`
+      : `<select id="bbBranch" class="form-select">${branches.map(b => `<option value="${b.id}" ${b.id === pre ? 'selected' : ''}>🏪 ${b.name}</option>`).join('')}</select>`;
+    this.showModal(
+      isSi ? '🧾 Lesi Pay Bill (Branch එකට)' : '🧾 Lesi Pay Bill for a Branch',
+      `
+      <div style="background:rgba(2,132,199,0.08); border:1px solid rgba(2,132,199,0.3); border-radius:var(--radius-sm); padding:9px 12px; margin-bottom:12px; font-size:0.8rem; line-height:1.5;">
+        ${isSi
+          ? `Bill එක <b>${main.name}</b> එකේ Lesi Pay එකෙන් ගෙවනවා. Customer දෙන cash එක branch එකේ ලාච්චුවේ තියෙනවා. ඒක <b>Main එකේ මුදල්</b>. Main එකට ලැබෙනකම් දෙපැත්තේම ලාභ/පාඩුවක් පෙන්වන්නේ නෑ.`
+          : `The bill is paid from <b>${main.name}</b>'s Lesi Pay. The customer's cash stays in the branch drawer but belongs to Main. Until it reaches Main, neither side shows a profit or loss.`}
+      </div>
+      <div class="form-group" style="margin-bottom:10px;"><label class="form-label">${isSi ? 'Branch එක *' : 'Branch *'}</label>${branchField}</div>
+      <div class="form-group" style="margin-bottom:10px;"><label class="form-label">${isSi ? 'Bill මුදල (Rs.) *' : 'Bill amount (Rs.) *'}</label>
+        <input type="number" id="bbAmount" class="form-input" min="0" step="0.01" placeholder="0.00" style="font-size:1.2rem; font-weight:800;"></div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+        <div class="form-group" style="margin-bottom:10px;"><label class="form-label">${isSi ? 'Bill වර්ගය' : 'Bill type'}</label>
+          <input type="text" id="bbType" class="form-input" list="bbTypeList" placeholder="CEB / Water / Dialog">
+          <datalist id="bbTypeList"><option value="CEB"><option value="Water"><option value="Dialog"><option value="Mobitel"><option value="Airtel"><option value="Hutch"><option value="SLT"><option value="Insurance"><option value="Leasing"></datalist></div>
+        <div class="form-group" style="margin-bottom:10px;"><label class="form-label">${isSi ? 'Account / අංකය' : 'Account / number'}</label>
+          <input type="text" id="bbAccount" class="form-input" placeholder="${isSi ? 'උදා: 0771234567' : 'e.g. 0771234567'}"></div>
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+        <div class="form-group" style="margin-bottom:10px;"><label class="form-label">${isSi ? 'Customer' : 'Customer'}</label>
+          <input type="text" id="bbCustomer" class="form-input"></div>
+        <div class="form-group" style="margin-bottom:10px;"><label class="form-label">${isSi ? 'ඇතුළත් කළේ' : 'Entered by'}</label>
+          <input type="text" id="bbBy" class="form-input" value="${this.currentBranchCashierName || ''}"></div>
+      </div>
+      <div class="form-group" style="margin-bottom:0;"><label class="form-label">${isSi ? 'සටහන' : 'Note'}</label>
+        <input type="text" id="bbNote" class="form-input" placeholder="${isSi ? 'Ref / Receipt අංකය' : 'Ref / receipt no'}"></div>
+      `,
+      [
+        { text: isSi ? 'අවලංගුයි' : 'Cancel', class: 'btn-ghost', onClick: () => this.closeModal() },
+        { text: isSi ? '💾 Bill එක සුරකින්න' : '💾 Save Bill', class: 'btn-primary', onClick: () => {
+          const amount = parseFloat(document.getElementById('bbAmount')?.value) || 0;
+          const branchShopId = document.getElementById('bbBranch')?.value;
+          if (amount <= 0) { this.showToast(isSi ? 'නිවැරදි මුදලක් දාන්න' : 'Enter a valid amount', 'error'); return; }
+          const item = DB.addBranchBill({
+            branchShopId, amount,
+            billType: document.getElementById('bbType')?.value || '',
+            account: document.getElementById('bbAccount')?.value || '',
+            customerName: document.getElementById('bbCustomer')?.value || '',
+            enteredBy: document.getElementById('bbBy')?.value || '',
+            note: document.getElementById('bbNote')?.value || ''
+          });
+          if (!item) { this.showToast(isSi ? 'සුරැකීමට නොහැකි විය' : 'Could not save', 'error'); return; }
+          this.closeModal();
+          this.showToast(isSi ? `✅ Lesi Pay bill ${DB.formatCurrency(amount)} (${this._bbShopName(branchShopId)}) සුරැකිණි` : `✅ Lesi Pay bill ${DB.formatCurrency(amount)} saved`, 'success');
+          this._refreshAfterBranchBill();
+        } }
+      ]
+    );
+  },
+
+  _refreshAfterBranchBill() {
+    if (this.currentPage === 'credits') { this.currentLedgerTab = this.currentLedgerTab || 'branch_bills'; this.renderCreditsPage ? this.renderCreditsPage() : this.renderCreditsTable(); }
+    else if (this.currentPage === 'dashboard') this.renderDashboard();
+    else if (this.currentPage === 'update' && this.renderUpdateForm) this.renderUpdateForm();
+    this.renderBranchBillsBanner();
+  },
+
+  // Money for a branch's pending bills reached Main
+  showReceiveBranchBillsModal(branchShopId) {
+    const isSi = I18N.currentLang === 'si';
+    const pending = DB.getBranchBills(null).filter(b => b.branchShopId === branchShopId && b.status !== 'received');
+    if (!pending.length) { this.showToast(isSi ? 'ලැබෙන්න ඇති bills නැත' : 'Nothing pending', 'info'); return; }
+    const main = DB.getMainShop();
+    const rows = pending.map(b => `
+      <label style="display:flex; align-items:center; gap:8px; padding:7px 4px; border-bottom:1px dashed var(--border-glass); font-size:0.85rem;">
+        <input type="checkbox" class="bb-recv-chk" value="${b.id}" data-amt="${parseFloat(b.amount) || 0}" checked style="width:16px; height:16px;">
+        <span style="flex:1;">${b.date || ''} · ${b.billType || 'Bill'} ${b.account ? '· ' + b.account : ''}${b.customerName ? ' · ' + b.customerName : ''}</span>
+        <b>${DB.formatCurrency(b.amount)}</b>
+      </label>`).join('');
+    this.showModal(
+      isSi ? `💵 ${this._bbShopName(branchShopId)} → ${main ? main.name : 'Main'} මුදල් ලැබුණා` : `💵 Money received from ${this._bbShopName(branchShopId)}`,
+      `
+      <div style="max-height:260px; overflow:auto; margin-bottom:10px;">${rows}</div>
+      <div style="display:flex; justify-content:space-between; font-weight:800; margin-bottom:12px;"><span>${isSi ? 'ලැබුණු මුළු මුදල' : 'Total received'}</span><span id="bbRecvTotal">${DB.formatCurrency(pending.reduce((s, b) => s + (parseFloat(b.amount) || 0), 0))}</span></div>
+      <div class="form-group" style="margin-bottom:10px;"><label class="form-label">${isSi ? 'මුදල් ආවේ කොහොමද?' : 'How did the money arrive?'}</label>
+        <select id="bbRecvTo" class="form-select">
+          <option value="cash">💵 ${isSi ? 'Cash අතට (Main ලාච්චුවට)' : 'Cash in hand (Main drawer)'}</option>
+          <option value="bank">🏦 ${isSi ? 'CDM / Bank එකට (Main account)' : 'CDM / bank deposit (Main account)'}</option>
+        </select></div>
+      <div class="form-group" style="margin-bottom:0;"><label class="form-label">${isSi ? 'සටහන' : 'Note'}</label><input type="text" id="bbRecvNote" class="form-input"></div>
+      <div style="font-size:0.76rem; color:var(--text-muted); margin-top:8px;">${isSi ? 'මේ මුදල ඊළඟ reload update එකේ ගණන් කරන විට Main එකේ ලාභයක් ලෙසත් branch එකේ පාඩුවක් ලෙසත් පෙන්වන්නේ නෑ.' : 'At the next reload update this shows as neither profit at Main nor loss at the branch.'}</div>
+      `,
+      [
+        { text: isSi ? 'අවලංගුයි' : 'Cancel', class: 'btn-ghost', onClick: () => this.closeModal() },
+        { text: isSi ? '✅ ලැබුණා' : '✅ Mark received', class: 'btn-success', onClick: () => {
+          const ids = Array.from(document.querySelectorAll('.bb-recv-chk')).filter(c => c.checked).map(c => c.value);
+          if (!ids.length) { this.showToast(isSi ? 'Bill එකක් තෝරන්න' : 'Select at least one bill', 'error'); return; }
+          const n = DB.receiveBranchBills(ids, { receivedTo: document.getElementById('bbRecvTo')?.value || 'cash', note: document.getElementById('bbRecvNote')?.value || '' });
+          this.closeModal();
+          this.showToast(isSi ? `✅ Bills ${n}ක මුදල් ලැබුණා` : `✅ ${n} bill(s) received`, 'success');
+          this._refreshAfterBranchBill();
+        } }
+      ]
+    );
+    setTimeout(() => {
+      const upd = () => {
+        const t = Array.from(document.querySelectorAll('.bb-recv-chk')).filter(c => c.checked).reduce((s, c) => s + (parseFloat(c.dataset.amt) || 0), 0);
+        const el = document.getElementById('bbRecvTotal'); if (el) el.textContent = DB.formatCurrency(t);
+      };
+      document.querySelectorAll('.bb-recv-chk').forEach(c => c.addEventListener('change', upd));
+    }, 50);
+  },
+
+  confirmDeleteBranchBill(id) {
+    const isSi = I18N.currentLang === 'si';
+    const b = DB.getBranchBills(null).find(x => x.id === id);
+    if (!b) return;
+    this.showModal(isSi ? '🗑️ Bill එක මකන්නද?' : '🗑️ Delete this bill?',
+      `<p style="font-size:0.9rem;">${b.date} · ${this._bbShopName(b.branchShopId)} · ${b.billType || 'Bill'} · <b>${DB.formatCurrency(b.amount)}</b></p>
+       <p style="font-size:0.8rem; color:var(--text-muted);">${isSi ? 'වැරදියට දැම්ම bill එකක් නම් විතරක් මකන්න.' : 'Only delete a bill that was entered by mistake.'}</p>`,
+      [
+        { text: isSi ? 'නැහැ' : 'No', class: 'btn-ghost', onClick: () => this.closeModal() },
+        { text: isSi ? '🗑️ මකන්න' : '🗑️ Delete', class: 'btn-danger', onClick: () => { DB.deleteBranchBill(id); this.closeModal(); this._refreshAfterBranchBill(); } }
+      ]);
+  },
+
+  _branchBillsHtml(shopId) {
+    const isSi = I18N.currentLang === 'si';
+    const main = DB.getMainShop();
+    const term = (this.ledgerSearchTerm || '').toLowerCase();
+    let all = DB.getBranchBills(null);
+    if (this.isBranchCashier()) all = all.filter(b => b.branchShopId === this.lockedBranchId);
+    else if (shopId && shopId !== 'all' && main && shopId !== main.id) all = all.filter(b => b.branchShopId === shopId);
+    const pending = all.filter(b => b.status !== 'received');
+    const byBranch = {};
+    pending.forEach(b => {
+      const k = b.branchShopId;
+      if (!byBranch[k]) byBranch[k] = { amount: 0, count: 0 };
+      byBranch[k].amount += parseFloat(b.amount) || 0; byBranch[k].count++;
+    });
+    const isHubView = !this.isBranchCashier();
+    const cards = Object.keys(byBranch).length ? Object.keys(byBranch).map(k => `
+      <div style="flex:1; min-width:220px; padding:12px 14px; border:1px solid rgba(2,132,199,0.35); background:rgba(2,132,199,0.07); border-radius:var(--radius-sm);">
+        <div style="font-size:0.78rem; color:var(--text-secondary); font-weight:700;">🏪 ${this._bbShopName(k)} · ${byBranch[k].count} ${isSi ? 'bills' : 'bills'}</div>
+        <div style="font-size:1.35rem; font-weight:900; color:var(--accent-blue); margin:4px 0;">${DB.formatCurrency(byBranch[k].amount)}</div>
+        <div style="font-size:0.75rem; color:var(--text-muted); margin-bottom:8px;">${isHubView ? (isSi ? `${main ? main.name : 'Main'} එකට ලැබෙන්න ඕන` : `To receive at ${main ? main.name : 'Main'}`) : (isSi ? 'Main එකට දෙන්න ඕන (ලාච්චුවේ තියෙන Main මුදල්)' : 'To hand over to Main (Main money in your drawer)')}</div>
+        ${isHubView ? `<button type="button" class="btn btn-xs btn-success" onclick="App.showReceiveBranchBillsModal('${k}')" style="font-weight:800;">💵 ${isSi ? 'මුදල් ලැබුණා' : 'Money received'}</button>` : ''}
+      </div>`).join('')
+      : `<div style="padding:12px; color:var(--accent-green); font-weight:700;">✅ ${isSi ? 'ලැබෙන්න ඇති Lesi Pay මුදල් නැත' : 'No Lesi Pay money pending'}</div>`;
+    let list = all;
+    if (term) list = list.filter(b => [b.billType, b.account, b.customerName, b.note, this._bbShopName(b.branchShopId)].some(x => (x || '').toLowerCase().includes(term)));
+    const canDelete = !this.isBranchCashier();
+    const rows = list.slice(0, 300).map(b => `
+      <tr>
+        <td>${b.date || ''}<div style="font-size:0.7rem; color:var(--text-muted);">${b.timestamp ? new Date(b.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}</div></td>
+        <td>🏪 ${this._bbShopName(b.branchShopId)}</td>
+        <td>${b.billType || '-'}${b.account ? `<div style="font-size:0.72rem; color:var(--text-muted);">${b.account}</div>` : ''}</td>
+        <td>${b.customerName || '-'}</td>
+        <td style="text-align:right; font-weight:800;">${DB.formatCurrency(b.amount)}</td>
+        <td>${b.status === 'received'
+          ? `<span class="tally-badge balanced" style="font-size:0.72rem;">✅ ${isSi ? 'ලැබුණා' : 'Received'} ${b.receivedDate || ''} ${b.receivedTo === 'bank' ? '🏦' : '💵'}</span>`
+          : `<span class="tally-badge shortage" style="font-size:0.72rem;">⏳ ${isSi ? 'ලැබෙන්න ඕන' : 'Pending'}</span>`}</td>
+        <td>${canDelete ? `<button type="button" class="btn btn-xs btn-ghost" onclick="App.confirmDeleteBranchBill('${b.id}')" title="Delete">🗑️</button>` : ''}</td>
+      </tr>`).join('');
+    return `
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+        <div style="font-weight:800;">🧾 ${isSi ? 'Lesi Pay Bills (Branch වලට Main එකෙන් ගෙවූ)' : 'Lesi Pay Bills (paid by Main for branches)'}</div>
+        <button type="button" class="btn btn-xs btn-primary" onclick="App.showAddBranchBillModal()" style="font-weight:800;">+ ${isSi ? 'Lesi Pay Bill' : 'Lesi Pay Bill'}</button>
+      </div>
+      <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:14px;">${cards}</div>
+      ${list.length ? `<table class="ledger-table" style="min-width:640px;"><thead><tr>
+        <th>${isSi ? 'දිනය' : 'Date'}</th><th>Branch</th><th>${isSi ? 'Bill' : 'Bill'}</th><th>Customer</th><th style="text-align:right;">${isSi ? 'මුදල' : 'Amount'}</th><th>${isSi ? 'තත්ත්වය' : 'Status'}</th><th></th>
+      </tr></thead><tbody>${rows}</tbody></table>` : `<div class="empty-state" style="padding:24px;"><div class="empty-icon">🧾</div><div class="empty-text">${isSi ? 'Lesi Pay bills නැත' : 'No Lesi Pay bills yet'}</div></div>`}
+    `;
+  },
+
+  // Dashboard: Main sees what each branch still has to send; a branch sees what it holds for Main
+  renderBranchBillsBanner() {
+    const el = document.getElementById('dashBranchBillsBanner');
+    if (!el || !DB.getBranchBills) return;
+    const isSi = I18N.currentLang === 'si';
+    const main = DB.getMainShop();
+    const pending = DB.getBranchBills(null).filter(b => b.status !== 'received');
+    let mine = pending;
+    if (this.isBranchCashier()) mine = pending.filter(b => b.branchShopId === this.lockedBranchId);
+    if (!mine.length) { el.style.display = 'none'; el.innerHTML = ''; return; }
+    const byBranch = {};
+    mine.forEach(b => { byBranch[b.branchShopId] = (byBranch[b.branchShopId] || 0) + (parseFloat(b.amount) || 0); });
+    const total = mine.reduce((s, b) => s + (parseFloat(b.amount) || 0), 0);
+    const title = this.isBranchCashier()
+      ? (isSi ? `🧾 Main එකට දෙන්න ඕන Lesi Pay මුදල්: ${DB.formatCurrency(total)}` : `🧾 Lesi Pay money to hand over to Main: ${DB.formatCurrency(total)}`)
+      : (isSi ? `🧾 Branch වලින් ලැබෙන්න ඕන Lesi Pay මුදල්: ${DB.formatCurrency(total)}` : `🧾 Lesi Pay money to receive from branches: ${DB.formatCurrency(total)}`);
+    const sub = this.isBranchCashier()
+      ? (isSi ? 'මේ මුදල ලාච්චුවේ තිබුණත් ඒක Main එකේ. ලාභයක් නෙවෙයි.' : 'This cash is in your drawer but belongs to Main. It is not profit.')
+      : (isSi ? `${main ? main.name : 'Main'} එකේ Lesi Pay එකෙන් ගෙවපු bills වල මුදල්` : `Bills paid from ${main ? main.name : 'Main'}'s Lesi Pay`);
+    el.style.display = 'block';
+    el.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+        <div><div style="font-weight:800; font-size:1rem;">${title}</div><div style="font-size:0.8rem; color:var(--text-secondary); margin-top:2px;">${sub}</div></div>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="App.navigateTo('credits'); setTimeout(()=>App.switchLedgerTab('branch_bills'),150);" style="border:1px solid rgba(2,132,199,0.4); font-weight:700;">${isSi ? 'බලන්න →' : 'Open →'}</button>
+      </div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
+        ${Object.keys(byBranch).map(k => `<span style="padding:6px 10px; border-radius:999px; background:rgba(2,132,199,0.1); border:1px solid rgba(2,132,199,0.3); font-size:0.82rem; font-weight:700;">🏪 ${this._bbShopName(k)}: ${DB.formatCurrency(byBranch[k])}</span>`).join('')}
+      </div>`;
+  },
+
+  // ================= v77: Rep credits that were part-paid before v77 =================
+  _repPartialReviewHtml(shopId) {
+    if (!DB.getPartialRepCredits) return '';
+    const list = DB.getPartialRepCredits(shopId);
+    if (!list.length) return '';
+    const isSi = I18N.currentLang === 'si';
+    return `
+      <div style="margin-bottom:12px; padding:12px 14px; border:1px solid rgba(245,158,11,0.45); background:rgba(245,158,11,0.08); border-radius:var(--radius-sm);">
+        <div style="font-weight:800; margin-bottom:4px;">⚠️ ${isSi ? `කොටසක් විතරක් ගෙවලා "settled" වුණු Rep records ${list.length}ක්` : `${list.length} Rep record(s) marked settled after a part payment`}</div>
+        <div style="font-size:0.8rem; color:var(--text-secondary); margin-bottom:8px;">${isSi ? 'ඉතිරිය තවම Rep ට ගෙවන්න තියෙනවා නම් "ඉතිරිය Pending කරන්න" ඔබන්න. ඉතිරියත් ගෙවලා ඉවර නම් "ඉතිරියත් ගෙව්වා" ඔබන්න. කිසිම record එකක් මකන්නේ නෑ.' : 'If the rest is still owed, press "Make balance pending". If it was paid too, press "Rest was paid". Nothing is deleted.'}</div>
+        ${list.map(r => {
+          const rest = (parseFloat(r.amount) || 0) - (parseFloat(r.paidAmount) || 0);
+          return `<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; padding:6px 0; border-top:1px dashed rgba(245,158,11,0.3); font-size:0.84rem;">
+            <span>${r.takenDate || ''} · ${r.repName || 'Rep'} (${r.network || ''}) · ${DB.formatCurrency(r.amount)} → ${isSi ? 'ගෙව්වේ' : 'paid'} ${DB.formatCurrency(r.paidAmount)} · <b>${isSi ? 'ඉතිරිය' : 'rest'} ${DB.formatCurrency(rest)}</b></span>
+            <span style="display:flex; gap:6px;">
+              <button type="button" class="btn btn-xs btn-warning" onclick="App.restoreRepBalanceUI('${r.id}')" style="font-weight:700;">${isSi ? 'ඉතිරිය Pending කරන්න' : 'Make balance pending'}</button>
+              <button type="button" class="btn btn-xs btn-ghost" onclick="App.markRepPartialOkUI('${r.id}')" style="border:1px solid var(--border-glass);">${isSi ? 'ඉතිරියත් ගෙව්වා' : 'Rest was paid'}</button>
+            </span></div>`;
+        }).join('')}
+      </div>`;
+  },
+
+  restoreRepBalanceUI(id) {
+    const rem = DB.restoreRepCreditBalance(id);
+    const isSi = I18N.currentLang === 'si';
+    if (rem) this.showToast(isSi ? `✅ ඉතිරිය ${DB.formatCurrency(rem.amount)} pending ලෙස යළි දැම්මා` : `✅ Balance ${DB.formatCurrency(rem.amount)} is pending again`, 'success');
+    this.updateTopBarBadges && this.updateTopBarBadges();
+    this.renderCreditsTable();
+  },
+
+  markRepPartialOkUI(id) {
+    DB.markRepPartialReviewed(id);
+    this.renderCreditsTable();
   },
 
   setRepCreditSubFilter(filter) {
@@ -5520,7 +5794,8 @@ const App = {
       <form id="settleRepForm" style="display:flex; flex-direction:column; gap:12px;">
         <div class="form-group" style="margin-bottom:0;">
           <label class="form-label" style="font-weight:700;">${isSi ? 'ගෙවූ මුදල (Paid Amount Rs.) *' : 'Paid Amount (Rs.) *'}</label>
-          <input type="number" step="0.01" min="1" class="form-input" id="settleRepPaidAmount" value="${item.amount}" style="font-size:1.25rem; font-weight:800; color:var(--accent-green);" required>
+          <input type="number" step="0.01" min="1" class="form-input" id="settleRepPaidAmount" value="${item.amount}" max="${item.amount}" style="font-size:1.25rem; font-weight:800; color:var(--accent-green);" required>
+          <div style="font-size:0.74rem; color:var(--text-muted); margin-top:4px;">${isSi ? 'කොටසක් විතරක් ගෙව්වොත් ඉතිරිය "ගෙවීමට ඇති ණය" ලෙස තියෙනවා.' : 'If you pay only part, the rest stays as a pending credit.'}</div>
         </div>
 
         <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px;">
@@ -7280,7 +7555,7 @@ Thank you! - ${shopName}`;
     if (!shiftId || !amount) return;
     const shopId = DB.getActiveShopId();
     const today = DB.getTodayDate();
-    const todayExpenses = DB.getExpensesForShopByDate(shopId, today).filter(e => e.deductFromDrawer !== false && e.deductFromBalance !== false);
+    const todayExpenses = DB.getExpensesForShopByDate(shopId, today).filter(e => e.deductFromDrawer !== false && !e.deductFromBalance) /* v77: shop-drawer expenses (reload-drawer ones are in the reload report) */;
     const expTotal = todayExpenses.reduce((s, e) => s + (parseFloat(e.amount) || 0), 0);
     const counted = Math.max(0, amount - expTotal);
 
@@ -7978,7 +8253,7 @@ setShiftViewMode(mode) {
     // The morning shift modal is where yesterday's balance can be optionally used.
 
     // Drawer expenses today
-    const todayExpenses = DB.getExpensesForShopByDate(shopId, today).filter(e => e.deductFromDrawer !== false && e.deductFromBalance !== false);
+    const todayExpenses = DB.getExpensesForShopByDate(shopId, today).filter(e => e.deductFromDrawer !== false && !e.deductFromBalance) /* v77: shop-drawer expenses (reload-drawer ones are in the reload report) */;
     const todayExpensesTotal = todayExpenses.reduce((s, e) => s + (parseFloat(e.amount) || 0), 0);
     const defaultExpenses = Math.max(parseFloat(targetShift?.drawerExpenses || targetShift?.totalExpenses) || 0, todayExpensesTotal);
 
@@ -11873,6 +12148,17 @@ setShiftViewMode(mode) {
     if (amt <= 0) {
       this.showToast(I18N.currentLang === 'si' ? 'කරුණාකර නිවැරදි ගෙවීම් මුදලක් ඇතුළත් කරන්න' : 'Please enter a valid payment amount', 'error');
       return;
+    }
+    // v77: a payment cannot be more than what is still owed on the phone
+    {
+      const dc = (DB.getDeviceCredits() || []).find(c => c.id === creditId);
+      const due = dc ? Math.max(0, parseFloat(dc.balanceDue) || 0) : 0;
+      if (dc && amt > due + 0.01) {
+        this.showToast(I18N.currentLang === 'si'
+          ? `ඉතිරි ණය ${DB.formatCurrency(due)} යි. ඊට වඩා වැඩි මුදලක් ගෙවන්න බෑ.`
+          : `Only ${DB.formatCurrency(due)} is still owed. The payment cannot be more than that.`, 'error');
+        return;
+      }
     }
 
     const modalFooter = document.querySelector('.modal-actions');

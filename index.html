@@ -25,7 +25,7 @@
   <link rel="preconnect" href="https://cdn.jsdelivr.net">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Noto+Sans+Sinhala:wght@300;400;500;600;700&display=swap" rel="stylesheet">
   
-  <link rel="stylesheet" href="style.css?v=76.0">
+  <link rel="stylesheet" href="style.css?v=77.0">
 </head>
 <body data-page="dashboard">
   <!-- v75: 💎 Crystal Glass theme (default) - applied before anything is drawn, no flash -->
@@ -284,6 +284,9 @@
           </div>
           <div id="dashDevCreditReminderList" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:10px;"></div>
         </div>
+
+        <!-- v77: Lesi Pay money between Main and branches -->
+        <div id="dashBranchBillsBanner" class="card" style="display:none; margin-bottom: 24px; padding: 16px 20px; background: linear-gradient(135deg, rgba(2,132,199,0.08), rgba(16,185,129,0.05)); border: 1px solid rgba(2,132,199,0.35);"></div>
 
         <!-- Overall Card -->
         <div id="overallCard" class="card overall-card neutral-card" style="margin-bottom: 24px;">
@@ -589,6 +592,7 @@
               </div>
               <span class="total-value" id="liveReloadDrawerTotal" style="font-size:1.25rem; font-weight:800; color:var(--accent-gold);">Rs.0.00</span>
             </div>
+            <div id="bbDrawerHint" style="display:none; margin:-4px 0 12px; padding:9px 12px; border-radius:var(--radius-sm); background:rgba(2,132,199,0.08); border:1px solid rgba(2,132,199,0.3); font-size:0.8rem; line-height:1.5;"></div>
 
             <!-- COMBINED FULL RELOAD TOTAL BADGE (SIMs + Cash Drawer) -->
             <div class="auto-total" style="padding:14px 18px; border-radius:var(--radius-md); background:linear-gradient(135deg, rgba(59,130,246,0.12), rgba(245,158,11,0.12)); border:2px solid rgba(59,130,246,0.4);">
@@ -838,6 +842,7 @@
             <button class="btn btn-warning" onclick="App.showAddRepCreditModal()" style="font-weight:700; background:#ea580c; border-color:#ea580c; color:#fff;"><span>🤝 + Rep Reload Credit</span></button>
             <button class="btn btn-ghost" id="pageQuickAddRouterBtn" style="border:1px solid rgba(255,255,255,0.15);"><span data-i18n="cred_btn_add_router">📶 + Router Reload</span></button>
             <button class="btn btn-ghost" id="pageQuickAddTopupBtn" style="border:1px solid rgba(255,255,255,0.15);"><span data-i18n="cred_btn_add_topup">📥 + Stock Top-up</span></button>
+            <button class="btn btn-ghost" onclick="App.showAddBranchBillModal()" style="border:1px solid rgba(2,132,199,0.45); font-weight:700;"><span>🧾 + Lesi Pay Bill</span></button>
           </div>
         </div>
 
@@ -888,6 +893,7 @@
               <button class="btn btn-ghost btn-sm ledger-tab-btn" data-tab="rep_credits" style="color:#ea580c; border:1px solid rgba(234,88,12,0.35);">🤝 Rep Reloads (කැෂ් / ණය)</button>
               <button class="btn btn-ghost btn-sm ledger-tab-btn" data-tab="routers" data-i18n="tab_routers">📶 Router Expenses</button>
               <button class="btn btn-ghost btn-sm ledger-tab-btn" data-tab="topups" data-i18n="tab_topups">📥 Distributor Top-ups</button>
+              <button class="btn btn-ghost btn-sm ledger-tab-btn" data-tab="branch_bills" style="border:1px solid rgba(2,132,199,0.35);">🧾 Lesi Pay Bills</button>
             </div>
             <div style="display:flex; gap:8px; flex:1; min-width:240px; max-width:400px;">
               <input type="text" class="form-input" id="ledgerSearchInput" placeholder="🔍 Search name, phone or note..." data-i18n="cred_search_ph">
@@ -1333,10 +1339,10 @@
   <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-firestore.js"></script>
   
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <script src="i18n.js?v=76.0"></script>
-  <script src="firebase-init.js?v=76.0"></script>
-  <script src="data.js?v=76.0"></script>
-  <script src="app.js?v=76.0"></script>
+  <script src="i18n.js?v=77.0"></script>
+  <script src="firebase-init.js?v=77.0"></script>
+  <script src="data.js?v=77.0"></script>
+  <script src="app.js?v=77.0"></script>
   
   <!-- Register Service Worker -->
   <script>
@@ -1356,7 +1362,7 @@
       });
 
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('sw.js?v=76.0').then(reg => {
+        navigator.serviceWorker.register('sw.js?v=77.0').then(reg => {
           reg.update();
           reg.addEventListener('updatefound', () => {
             const newWorker = reg.installing;

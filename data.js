@@ -92,6 +92,7 @@ const DB = {
   CREDITS_KEY: 'spt_credits',
   ROUTER_EXPENSES_KEY: 'spt_router_expenses',
   DISTRIBUTOR_TOPUPS_KEY: 'spt_distributor_topups',
+  BRANCH_BILLS_KEY: 'spt_branch_bills', // v77: Lesi Pay bills paid by the main hub for a branch
   SHIFTS_KEY: 'spt_shifts',
   EXPENSES_KEY: 'spt_expenses',
   BANK_TRANSACTIONS_KEY: 'spt_bank_transactions',
@@ -446,6 +447,7 @@ const DB = {
     await restoreKey(this.CREDITS_KEY);
     await restoreKey(this.ROUTER_EXPENSES_KEY);
     await restoreKey(this.DISTRIBUTOR_TOPUPS_KEY);
+    await restoreKey(this.BRANCH_BILLS_KEY);
     await restoreKey(this.SHIFTS_KEY);
     await restoreKey(this.EXPENSES_KEY);
     await restoreKey(this.REP_CREDITS_KEY);
@@ -647,6 +649,7 @@ const DB = {
       const routerExpenses = [];
       const distributorTopups = [];
       const bankTransactions = [];
+      const branchBills = [];
       let tombstoneIdsFromCloud = [];
       let settledLocksFromCloud = null;
 
@@ -663,6 +666,14 @@ const DB = {
           if (d.locks && typeof d.locks === 'object') {
             settledLocksFromCloud = { ...(settledLocksFromCloud || {}), ...d.locks };
           }
+          return;
+        }
+        // v77: Lesi Pay branch bills. Their doc ids start with 'inv_bbill_' on purpose: older app
+        // versions skip every 'inv_' doc, so a phone still on an old version cannot mistake them
+        // for reload updates.
+        if (d.docType === 'branch_bill' || docId.startsWith('inv_bbill_')) {
+          if (!d.id) d.id = docId.replace(/^inv_bbill_/, 'bbill_');
+          branchBills.push(d);
           return;
         }
         if (d.docType === 'inventory_item' || docId.startsWith('inv_')) {
@@ -947,6 +958,19 @@ const DB = {
         this._dualSave(this.BANK_TRANSACTIONS_KEY, merged);
       }
 
+      // v77: merge Lesi Pay branch bills (tombstones remove them)
+      if (branchBills.length > 0) {
+        const map = new Map();
+        (this._getStorage(this.BRANCH_BILLS_KEY, []) || []).forEach(b => b && map.set(b.id, b));
+        branchBills.forEach(b => {
+          if (b.deleted) { map.set(b.id, { id: b.id, deleted: true, deletedAt: b.deletedAt || '' }); return; }
+          const cur = map.get(b.id);
+          if (cur && cur.deleted) return;
+          map.set(b.id, { ...(cur || {}), ...b });
+        });
+        this._dualSave(this.BRANCH_BILLS_KEY, Array.from(map.values()));
+      }
+
       // v76: fix old cash Rep purchases once, only on fresh server data
       let repMigrated = false;
       if (!(snapshot && snapshot.metadata && snapshot.metadata.fromCache)) {
@@ -954,7 +978,7 @@ const DB = {
       }
 
       // v71: rebuild every shop's profit/loss from the merged records
-      if (repMigrated || expenses.length > 0 || ledgerTouched || credits.length > 0 || repCredits.length > 0 || routerExpenses.length > 0 ||
+      if (repMigrated || expenses.length > 0 || branchBills.length > 0 || ledgerTouched || credits.length > 0 || repCredits.length > 0 || routerExpenses.length > 0 ||
           distributorTopups.length > 0 || devCredits.length > 0) {
         this._invalidateLedger();
         this._recomputeAllComparisons();
@@ -1877,11 +1901,17 @@ const DB = {
         const simKey = (item.network || 'dialog').toLowerCase().trim();
         if (!lastUpdate.reload) lastUpdate.reload = {};
 
-        if (lastUpdate.reload[simKey] !== undefined) {
-          lastUpdate.reload[simKey] = Math.max(0, (parseFloat(lastUpdate.reload[simKey]) || 0) - amt);
-        } else {
-          lastUpdate.reload[simKey] = 0;
+        // v77: the last count does not hold this much on that SIM -> count it at the next update
+        if (!this._canPost(lastUpdate, simKey, amt)) {
+          item.postedToBalance = false;
+          const cl = this.getCredits(null, true);
+          const ci = cl.findIndex(c => c.id === item.id);
+          if (ci !== -1) { cl[ci] = item; this.saveCredits(cl); }
+          this._syncToFirebase('payment_tracker_updates', 'cred_' + item.id, item);
+          if (item.shopId) this._afterLedgerChange(item.shopId);
+          return item;
         }
+        lastUpdate.reload[simKey] = Math.max(0, (parseFloat(lastUpdate.reload[simKey]) || 0) - amt);
 
         lastUpdate.reload.simTotal = Math.max(0, (parseFloat(lastUpdate.reload.simTotal) || 0) - amt);
         lastUpdate.reload.total = Math.max(0, (parseFloat(lastUpdate.reload.total) || 0) - amt);
@@ -1997,7 +2027,7 @@ const DB = {
       const touched = new Map();
       // 1. SIM taken when the credit was given (a credit typed inside the Update form was already
       //    counted by staff, so nothing was taken from a saved balance)
-      if (!item.updateId) {
+      if (!item.updateId && item.postedToBalance !== false) {
         const u1 = this._findPostedUpdate(item.shopId, item.timestamp);
         if (u1 && this._adjustUpdateBalance(u1, item.network || 'dialog', amt)) touched.set(u1.id, u1);
       }
@@ -2115,7 +2145,15 @@ const DB = {
     // If deductSource is specified, deduct from active balance
     if (data.deductSource && data.deductSource !== 'none' && data.shopId) {
       const lastUpdate = this.getLastUpdate(data.shopId);
-      if (lastUpdate) {
+      const rTarget = data.deductSource === 'cash' ? 'cash' : (data.network || 'dialog').toLowerCase();
+      if (lastUpdate && !this._canPost(lastUpdate, rTarget, item.amount)) {
+        // v77: not enough on that balance in the last count -> counted at the next update
+        item.postedToBalance = false;
+        const rl = this.getRouterExpenses(null);
+        const ri = rl.findIndex(r => r.id === item.id);
+        if (ri !== -1) { rl[ri] = item; this.saveRouterExpenses(rl); }
+        this._syncToFirebase('payment_tracker_updates', 'routerexp_' + item.id, item);
+      } else if (lastUpdate) {
         const amt = parseFloat(data.amount) || 0;
         if (data.deductSource === 'cash') {
           if (lastUpdate.reload) {
@@ -2159,7 +2197,7 @@ const DB = {
     list = list.filter(r => r.id !== id);
     this.saveRouterExpenses(list);
     // v72: give back what the router entry had taken from the balance (on the update it was posted into)
-    if (target && !target.updateId && target.shopId && (target.deductSource === 'cash' || target.deductSource === 'sim')) {
+    if (target && !target.updateId && target.shopId && target.postedToBalance !== false && (target.deductSource === 'cash' || target.deductSource === 'sim')) {
       const u = this._findPostedUpdate(target.shopId, target.timestamp);
       const amt = parseFloat(target.amount) || 0;
       if (u && amt > 0 && this._adjustUpdateBalance(u, target.deductSource === 'cash' ? 'cash' : (target.network || 'dialog'), amt)) {
@@ -2720,7 +2758,15 @@ const DB = {
     // If deductFromBalance is true and shopId given, deduct from shop active cash drawer
     if (data.deductFromBalance && data.shopId && item.paidFrom === 'cash') {
       const lastUpdate = this.getLastUpdate(data.shopId);
-      if (lastUpdate) {
+      if (lastUpdate && !this._canPost(lastUpdate, 'cash', item.amount)) {
+        // v77: not enough cash in the last count -> counted at the next update
+        item.postedToBalance = false;
+        const el = this._allExpenses(null);
+        const ei = el.findIndex(e => e.id === item.id);
+        if (ei !== -1) { el[ei] = item; this.saveExpenses(el); }
+        this._syncToFirebase('payment_tracker_updates', 'exp_' + item.id, item);
+        this._afterLedgerChange(data.shopId);
+      } else if (lastUpdate) {
         const amt = item.amount;
         if (lastUpdate.reload) {
           lastUpdate.reload.cashInDrawer = Math.max(0, (parseFloat(lastUpdate.reload.cashInDrawer) || 0) - amt);
@@ -2756,7 +2802,7 @@ const DB = {
       return true;
     }
     // v72: an expense that was deducted from the reload cash is given back on that update
-    if (target && target.deductFromBalance && (target.paidFrom || 'cash') === 'cash' && target.shopId) {
+    if (target && target.deductFromBalance && target.postedToBalance !== false && (target.paidFrom || 'cash') === 'cash' && target.shopId) {
       const u = this._findPostedUpdate(target.shopId, target.timestamp);
       const amt = parseFloat(target.amount) || 0;
       if (u && amt > 0 && this._adjustUpdateBalance(u, 'cash', amt)) {
@@ -2879,6 +2925,8 @@ const DB = {
     const extIn = new Array(size).fill(0);
     const ownerW = new Array(size).fill(0);   // v72: owner drawings taken from the reload balance (not a loss)
     const otherExp = new Array(size).fill(0); // v72: other expenses taken from the reload balance (info)
+    const bbRD = new Array(size).fill(0);     // v77: Lesi Pay bills the main hub paid for a branch (to receive)
+    const bbPD = new Array(size).fill(0);     // v77: branch: customer cash that belongs to the main hub (to hand over)
     const addRange = (arr, start, end, amt) => {
       start = Math.max(0, Math.min(start, N + 1));
       end = Math.max(0, Math.min(end, N + 1));
@@ -2893,7 +2941,7 @@ const DB = {
       if (amt <= 0) return;
       let start;
       if (c.updateId && idIndex.has(c.updateId)) start = idIndex.get(c.updateId);
-      else start = at(this._ts(c.timestamp), true);
+      else start = at(this._ts(c.timestamp), c.postedToBalance !== false);
       let end = N + 1;
       if (c.status === 'paid') {
         const st = this._ts(c.settledAt);
@@ -2919,12 +2967,31 @@ const DB = {
       addRange(repD, start, end, amt);
     });
 
+    // v77: Lesi Pay branch bills. Both sides are counted at each shop's NEXT update: the hub's
+    // Lesi Pay balance goes down (+ to receive), the branch's drawer goes up (+ to hand over).
+    // When the money reaches the hub, both go back to 0.
+    (this.getBranchBills(null) || []).forEach(b => {
+      if (!b || b.deleted) return;
+      if (b.hubShopId !== shopId && b.branchShopId !== shopId) return;
+      const amt = parseFloat(b.amount) || 0;
+      if (amt <= 0) return;
+      const start = at(this._ts(b.timestamp), false);
+      let end = N + 1;
+      if (b.status === 'received') {
+        const st = this._ts(b.receivedAt);
+        if (st === null) return;
+        end = at(st, false);
+      }
+      if (b.hubShopId === shopId) addRange(bbRD, start, end, amt);
+      if (b.branchShopId === shopId) addRange(bbPD, start, end, amt);
+    });
+
     // Stand-alone router reloads (in-form ones live in update.adjustments)
     (this.getRouterExpenses(shopId) || []).forEach(r => {
       if (!r || r.deleted || r.updateId) return;
       const amt = parseFloat(r.amount) || 0;
       if (amt <= 0) return;
-      const idx = at(this._ts(r.timestamp), !!(r.deductSource && r.deductSource !== 'none'));
+      const idx = at(this._ts(r.timestamp), !!(r.deductSource && r.deductSource !== 'none') && r.postedToBalance !== false);
       if (idx <= N) routers[idx] += amt;
     });
 
@@ -2953,7 +3020,7 @@ const DB = {
       if (!e || e.deleted || e.repTransfer || !e.deductFromBalance || (e.paidFrom || 'cash') !== 'cash') return;
       const amt = parseFloat(e.amount) || 0;
       if (amt <= 0) return;
-      const idx = at(this._ts(e.timestamp), true);
+      const idx = at(this._ts(e.timestamp), e.postedToBalance !== false);
       if (idx > N) return;
       if (e.category === 'owner_drawing') ownerW[idx] += amt;
       else otherExp[idx] += amt;
@@ -2961,14 +3028,18 @@ const DB = {
 
     const cust = new Array(size).fill(0);
     const rep = new Array(size).fill(0);
-    let a = 0, b = 0;
+    const bbR = new Array(size).fill(0);
+    const bbP = new Array(size).fill(0);
+    let a = 0, b = 0, c2 = 0, d2 = 0;
     for (let i = 0; i < size; i++) {
-      a += custD[i]; b += repD[i];
+      a += custD[i]; b += repD[i]; c2 += bbRD[i]; d2 += bbPD[i];
       cust[i] = Math.round(a * 100) / 100;
       rep[i] = Math.round(b * 100) / 100;
+      bbR[i] = Math.round(c2 * 100) / 100;
+      bbP[i] = Math.round(d2 * 100) / 100;
     }
 
-    const ledger = { shopId, updates, idIndex, N, cust, rep, routers, topups, extIn, ownerW, otherExp };
+    const ledger = { shopId, updates, idIndex, N, cust, rep, bbR, bbP, routers, topups, extIn, ownerW, otherExp };
     this._ledgerCache.byShop.set(shopId, ledger);
     return ledger;
   },
@@ -2989,7 +3060,9 @@ const DB = {
     const phys = this.extractValues(u).totalCapital;
     const cust = L ? (L.cust[i] || 0) : 0;
     const rep = L ? (L.rep[i] || 0) : 0;
-    return { phys, cust, rep, gross: phys + cust, net: phys + cust - rep };
+    const bbR = L && L.bbR ? (L.bbR[i] || 0) : 0;
+    const bbP = L && L.bbP ? (L.bbP[i] || 0) : 0;
+    return { phys, cust, rep, bbR, bbP, gross: phys + cust + bbR, net: phys + cust + bbR - rep - bbP };
   },
 
   calculateComparison(currentUpdate, previousUpdate) {
@@ -3047,7 +3120,8 @@ const DB = {
     const reloadDiff = curr.reloadTotal - prev.reloadTotal;
     const physicalDiff = curr.totalCapital - prev.totalCapital;
     // Net movement of receivables minus payables between the two updates
-    const creditMove = (cN.cust - pN.cust) - (cN.rep - pN.rep);
+    const branchBillMove = (cN.bbR - pN.bbR) - (cN.bbP - pN.bbP); // v77
+    const creditMove = (cN.cust - pN.cust) - (cN.rep - pN.rep) + branchBillMove;
     const inflows = topupsReceived + externalIn;
     // v72: Router reload is a REAL expense of the shop -> it reduces the profit, and is shown as
     // "Router Expense" (not hidden, not an unexplained loss). Owner drawings taken from the reload
@@ -3075,6 +3149,7 @@ const DB = {
       net: { current: cN.net, previous: pN.net, customerCredits: cN.cust, repCredits: cN.rep },
       adjustments: {
         credits: Math.round(creditMove * 100) / 100, // net credit movement (receivables - payables)
+        branchBills: Math.round(branchBillMove * 100) / 100, // v77: part of `credits` from Lesi Pay branch bills
         creditsGiven,
         routers: 0,                    // v72: no longer added back
         routerExpense: routerExpenses, // shown as an expense line
@@ -3140,7 +3215,9 @@ const DB = {
     const pN = this._netAt(prev, L.N - 1, L);
     const cust = (L.cust[L.N] || 0) + (parseFloat(formCreditsTotal) || 0);
     const rep = L.rep[L.N] || 0;
-    const creditMove = (cust - pN.cust) - (rep - pN.rep);
+    const bbR = (L.bbR && L.bbR[L.N]) || 0;
+    const bbP = (L.bbP && L.bbP[L.N]) || 0;
+    const creditMove = (cust - pN.cust) - (rep - pN.rep) + (bbR - pN.bbR) - (bbP - pN.bbP);
     const routers = (parseFloat(formRoutersTotal) || 0) + (L.routers[L.N] || 0);
     const inflows = (parseFloat(formTopupsTotal) || 0) + (L.topups[L.N] || 0) + (L.extIn[L.N] || 0);
     const ownerW = (L.ownerW && L.ownerW[L.N]) || 0;
@@ -3152,7 +3229,8 @@ const DB = {
       routerExpense: routers,
       otherExpenses: otherExp,
       ownerWithdrawals: ownerW,
-      prevNet: pN.net, net: physicalCapital + cust - rep, customerCredits: cust, repCredits: rep
+      prevNet: pN.net, net: physicalCapital + cust + bbR - rep - bbP, customerCredits: cust, repCredits: rep,
+      branchBillsToReceive: bbR, branchBillsToHandOver: bbP
     };
   },
 
@@ -3206,6 +3284,7 @@ const DB = {
     if (!u.reload) u.reload = {};
     if (tgt === 'cash') {
       add(u.reload, 'cashInDrawer'); add(u.reload, 'total');
+      if (u.reload.drawerTotal !== undefined) add(u.reload, 'drawerTotal');
       add(u, 'cashInDrawer'); add(u, 'reloadTotal');
     } else if (tgt === 'bank' || tgt.startsWith('bank:')) {
       if (!u.mobileRental || !Array.isArray(u.mobileRental.banks) || !u.mobileRental.banks.length) return false;
@@ -3223,6 +3302,23 @@ const DB = {
     }
     add(u, 'totalCapital');
     return true;
+  },
+
+  // v77: does the last saved count hold at least `amt` on this balance? If not, a payment must
+  // not be taken from it (it would be cut at 0 and show a false profit, then a false loss).
+  _canPost(u, target, amt) {
+    if (!u || !(amt > 0)) return false;
+    const tgt = String(target || '').toLowerCase().trim();
+    const r = u.reload || {};
+    if (tgt === 'cash') return (parseFloat(r.cashInDrawer ?? u.cashInDrawer) || 0) + 0.001 >= amt;
+    if (tgt === 'bank' || tgt.startsWith('bank:')) {
+      const banks = (u.mobileRental && Array.isArray(u.mobileRental.banks)) ? u.mobileRental.banks : [];
+      const name = tgt.startsWith('bank:') ? tgt.slice(5).trim() : '';
+      const b = name ? banks.find(x => (x.bank || '').toLowerCase() === name) : banks[0];
+      return !!b && (parseFloat(b.accountAmount) || 0) + 0.001 >= amt;
+    }
+    const key = (tgt === 'ez cash' || tgt === 'ezcash') ? 'ezcash' : (tgt || 'dialog');
+    return r[key] !== undefined && (parseFloat(r[key]) || 0) + 0.001 >= amt;
   },
 
   _saveAdjustedUpdate(u, shopId) {
@@ -4506,8 +4602,22 @@ const DB = {
     const item = list.find(r => r.id === id);
     if (!item) return false;
 
-    const paidAmt = parseFloat(settlement.paidAmount) || item.amount;
+    const fullAmt = parseFloat(item.amount) || 0;
+    let paidAmt = parseFloat(settlement.paidAmount);
+    if (!(paidAmt > 0)) paidAmt = fullAmt;
+    if (paidAmt > fullAmt) paidAmt = fullAmt;
+    paidAmt = Math.round(paidAmt * 100) / 100;
     const paidFrom = settlement.paidFrom || 'cash';
+
+    // v77: a part payment settles only the part that was paid; the rest stays pending
+    // as its own record (same taken date / due date), so nothing owed to the Rep disappears.
+    let remainder = null;
+    if (fullAmt - paidAmt > 0.009) {
+      remainder = this._makeRepRemainder(item, fullAmt - paidAmt);
+      item.originalAmount = item.originalAmount || fullAmt;
+      item.amount = paidAmt;
+      item.balanceRecordId = remainder.id;
+    }
 
     item.status = 'settled';
     item.paidAmount = paidAmt;
@@ -4518,58 +4628,90 @@ const DB = {
     item.settledNotes = (settlement.notes || '').trim();
     item.settledAt = new Date().toISOString();
     item.docType = 'rep_credit';
+    delete item.postedToBalance;
 
-    this.saveRepCredits(list);
-    this._syncToFirebase('payment_tracker_updates', item.id, item);
-
-    // Deduct paid amount from active Cash Drawer / Bank when chosen, and refresh Net Capital snapshot!
-    if (item.shopId) {
-      const lastUpdate = this.getLastUpdate(item.shopId);
-      if (lastUpdate && paidAmt > 0 && paidFrom !== 'none') {
-        if (paidFrom === 'cash') {
-          if (!lastUpdate.reload) lastUpdate.reload = {};
-          lastUpdate.reload.cashInDrawer = Math.max(0, (parseFloat(lastUpdate.reload.cashInDrawer) || 0) - paidAmt);
-          lastUpdate.reload.drawerTotal = Math.max(0, (parseFloat(lastUpdate.reload.cashInDrawer) || 0) + (parseFloat(lastUpdate.reload.hubCash) || 0));
-          lastUpdate.reload.total = Math.max(0, (parseFloat(lastUpdate.reload.total) || 0) - paidAmt);
-          lastUpdate.cashInDrawer = Math.max(0, (parseFloat(lastUpdate.cashInDrawer) || 0) - paidAmt);
-          lastUpdate.reloadTotal = Math.max(0, (parseFloat(lastUpdate.reloadTotal) || 0) - paidAmt);
-          lastUpdate.totalCapital = Math.max(0, (parseFloat(lastUpdate.totalCapital) || 0) - paidAmt);
-        } else if (paidFrom === 'bank' && lastUpdate.mobileRental?.banks) {
-          const targetBankName = (settlement.bankName || '').toLowerCase();
-          let b = targetBankName
-            ? lastUpdate.mobileRental.banks.find(x => x.bank && x.bank.toLowerCase() === targetBankName)
-            : lastUpdate.mobileRental.banks[0];
-          if (b) {
-            b.accountAmount = Math.max(0, (parseFloat(b.accountAmount) || 0) - paidAmt);
-            b.total = (parseFloat(b.accountAmount) || 0) + (parseFloat(b.cashInDrawer) || 0);
-            lastUpdate.mobileRental.totalAccountAmount = lastUpdate.mobileRental.banks.reduce((s, x) => s + (parseFloat(x.accountAmount) || 0), 0);
-            lastUpdate.mobileRental.grandTotal = lastUpdate.mobileRental.banks.reduce((s, x) => s + (parseFloat(x.total) || 0), 0);
-            lastUpdate.bankTotal = lastUpdate.mobileRental.grandTotal;
-            lastUpdate.totalCapital = (parseFloat(lastUpdate.reloadTotal) || 0) + (parseFloat(lastUpdate.bankTotal) || 0);
-          } else {
-            // v71: bank not found in the last update -> nothing was deducted; the payment
-            // will show in the next count, so the ledger must not treat it as posted
-            item.postedToBalance = false;
-            this.saveRepCredits(list);
-            this._syncToFirebase('payment_tracker_updates', item.id, item);
-          }
-        } else if (paidFrom !== 'none') {
-          item.postedToBalance = false;
-          this.saveRepCredits(list);
-        }
-        const allUpdates = this.getUpdates(true);
-        const idx = allUpdates.findIndex(u => u.id === lastUpdate.id);
-        if (idx !== -1) {
-          allUpdates[idx] = lastUpdate;
-          this.saveUpdates(allUpdates);
-          this._afterLedgerChange(item.shopId);
-          this._syncToFirebase('payment_tracker_updates', lastUpdate.id, lastUpdate);
-        }
+    // Take the payment out of the last saved count. v77: only when that count holds enough;
+    // otherwise the payment is counted at the next update (no false profit + loss pair).
+    if (item.shopId && paidFrom !== 'none' && paidAmt > 0) {
+      const u = this.getLastUpdate(item.shopId);
+      const target = paidFrom === 'cash' ? 'cash'
+        : paidFrom === 'bank' ? ((settlement.bankName || '').trim() ? 'bank:' + settlement.bankName.trim().toLowerCase() : 'bank')
+        : null;
+      if (u && target && this._canPost(u, target, paidAmt) && this._adjustUpdateBalance(u, target, -paidAmt)) {
+        const all = this.getUpdates(true);
+        const i = all.findIndex(x => x.id === u.id);
+        if (i !== -1) { all[i] = u; this.saveUpdates(all); }
+        this._syncToFirebase('payment_tracker_updates', u.id, u);
+      } else {
+        item.postedToBalance = false;
       }
-      this._afterLedgerChange(item.shopId);
     }
 
+    if (remainder) {
+      const idx = list.findIndex(r => r.id === item.id);
+      list.splice(idx + 1, 0, remainder);
+    }
+    this.saveRepCredits(list);
+    this._syncToFirebase('payment_tracker_updates', item.id, item);
+    if (remainder) this._syncToFirebase('payment_tracker_updates', remainder.id, remainder);
+    if (item.shopId) this._afterLedgerChange(item.shopId);
     return item;
+  },
+
+  // v77: the still-owed part of a Rep credit, as a pending record from the same start time
+  _makeRepRemainder(item, amt) {
+    const r = JSON.parse(JSON.stringify(item));
+    ['settledAt', 'postedToBalance', 'paidBankName', 'balanceRecordId', 'originalAmount', 'partialReviewed'].forEach(k => delete r[k]);
+    r.id = 'repcred_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5);
+    r.amount = Math.round(amt * 100) / 100;
+    r.status = 'pending';
+    r.paidAmount = 0;
+    r.paidDate = '';
+    r.paidFrom = '';
+    r.settledBy = '';
+    r.settledNotes = '';
+    r.parentId = item.id;
+    r.notes = ((item.notes || '') + (item.notes ? ' · ' : '') + 'Balance (ඉතිරිය)').trim();
+    r.docType = 'rep_credit';
+    return r;
+  },
+
+  // v77: settled Rep credits from before v77 where less than the full amount was paid
+  getPartialRepCredits(shopId = null) {
+    return (this.getRepCredits(shopId, true) || []).filter(r => r && !r.deleted &&
+      r.status === 'settled' && r.purchaseType !== 'cash' && !r.balanceRecordId && !r.partialReviewed &&
+      (parseFloat(r.paidAmount) || 0) > 0 && (parseFloat(r.amount) || 0) - (parseFloat(r.paidAmount) || 0) > 0.009);
+  },
+
+  // v77: user confirms the rest is still owed -> make it pending again (nothing is deleted)
+  restoreRepCreditBalance(id) {
+    const list = this.getRepCredits(null, true);
+    const item = list.find(r => r.id === id);
+    if (!item) return null;
+    const full = parseFloat(item.amount) || 0;
+    const paid = parseFloat(item.paidAmount) || 0;
+    if (!(full - paid > 0.009) || item.balanceRecordId) return null;
+    const rem = this._makeRepRemainder(item, full - paid);
+    item.originalAmount = full;
+    item.amount = paid;
+    item.balanceRecordId = rem.id;
+    list.splice(list.findIndex(r => r.id === id) + 1, 0, rem);
+    this.saveRepCredits(list);
+    this._syncToFirebase('payment_tracker_updates', item.id, item);
+    this._syncToFirebase('payment_tracker_updates', rem.id, rem);
+    if (item.shopId) this._afterLedgerChange(item.shopId);
+    return rem;
+  },
+
+  // v77: user confirms the rest was paid (record stays exactly as it was)
+  markRepPartialReviewed(id) {
+    const list = this.getRepCredits(null, true);
+    const item = list.find(r => r.id === id);
+    if (!item) return false;
+    item.partialReviewed = true;
+    this.saveRepCredits(list);
+    this._syncToFirebase('payment_tracker_updates', item.id, item);
+    return true;
   },
 
   deleteRepCredit(id) {
@@ -4636,6 +4778,7 @@ const DB = {
       credits: this.getCredits(null, true),
       routerExpenses: this.getRouterExpenses(null),
       distributorTopups: this.getDistributorTopups(null),
+      branchBills: this.getBranchBills(null),
       shifts: this.getShifts(null),
       expenses: this._allExpenses(null),
       repCredits: this.getRepCredits(null, true),
@@ -4658,6 +4801,7 @@ const DB = {
       if (data.credits) this.saveCredits(data.credits);
       if (data.routerExpenses) this.saveRouterExpenses(data.routerExpenses);
       if (data.distributorTopups) this.saveDistributorTopups(data.distributorTopups);
+      if (data.branchBills) this.saveBranchBills(data.branchBills);
       if (data.shifts) this.saveShifts(data.shifts);
       if (data.expenses) this.saveExpenses(data.expenses);
       if (data.repCredits) this.saveRepCredits(data.repCredits);
@@ -4680,6 +4824,106 @@ const DB = {
   },
 
   // ---- Bank Deposits & Cash Outs ----
+  // ---- v77: Dialog Lesi Pay bills paid by the main hub for a branch ----
+  getBranchBills(shopId = null) {
+    let list = (this._getStorage(this.BRANCH_BILLS_KEY, []) || []).filter(b => b && !b.deleted);
+    if (shopId && shopId !== 'all') list = list.filter(b => b.hubShopId === shopId || b.branchShopId === shopId);
+    return list.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+  },
+
+  saveBranchBills(list) {
+    this._dualSave(this.BRANCH_BILLS_KEY, list);
+  },
+
+  _syncBranchBill(b) {
+    const bare = String(b.id).replace(/^bbill_/, '');
+    this._syncToFirebase('payment_tracker_updates', 'inv_bbill_' + bare, { ...b, docType: 'branch_bill' });
+  },
+
+  addBranchBill(data) {
+    const amount = Math.round((parseFloat(data.amount) || 0) * 100) / 100;
+    const hub = data.hubShopId || (this.getMainShop() ? this.getMainShop().id : null);
+    if (!hub || !data.branchShopId || data.branchShopId === hub || amount <= 0) return null;
+    const now = new Date();
+    const item = {
+      id: 'bbill_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5),
+      hubShopId: hub,
+      branchShopId: data.branchShopId,
+      amount,
+      billType: (data.billType || '').trim(),
+      account: (data.account || '').trim(),
+      customerName: (data.customerName || '').trim(),
+      note: (data.note || '').trim(),
+      enteredBy: (data.enteredBy || '').trim(),
+      date: data.date || this.getTodayDate(),
+      timestamp: data.timestamp || now.toISOString(),
+      status: 'pending',
+      docType: 'branch_bill'
+    };
+    const all = this._getStorage(this.BRANCH_BILLS_KEY, []) || [];
+    all.unshift(item);
+    this.saveBranchBills(all);
+    this._syncBranchBill(item);
+    this._afterLedgerChange(item.hubShopId);
+    this._afterLedgerChange(item.branchShopId);
+    return item;
+  },
+
+  // Money for these bills reached the main hub (cash in hand, or CDM into its bank account)
+  receiveBranchBills(ids, info = {}) {
+    const set = new Set(Array.isArray(ids) ? ids : [ids]);
+    const all = this._getStorage(this.BRANCH_BILLS_KEY, []) || [];
+    const nowIso = new Date().toISOString();
+    const shops = new Set();
+    let count = 0;
+    all.forEach(b => {
+      if (!b || b.deleted || !set.has(b.id) || b.status === 'received') return;
+      b.status = 'received';
+      b.receivedAt = nowIso;
+      b.receivedDate = info.date || this.getTodayDate();
+      b.receivedTo = info.receivedTo || 'cash';
+      b.receivedBy = (info.receivedBy || '').trim();
+      b.receivedNote = (info.note || '').trim();
+      this._syncBranchBill(b);
+      shops.add(b.hubShopId); shops.add(b.branchShopId);
+      count++;
+    });
+    if (count) {
+      this.saveBranchBills(all);
+      shops.forEach(id => this._afterLedgerChange(id));
+    }
+    return count;
+  },
+
+  deleteBranchBill(id) {
+    const all = this._getStorage(this.BRANCH_BILLS_KEY, []) || [];
+    const t = all.find(b => b && b.id === id);
+    if (!t) return false;
+    const idx = all.indexOf(t);
+    all[idx] = { id, deleted: true, deletedAt: new Date().toISOString() };
+    this.saveBranchBills(all);
+    this._syncBranchBill({ id, deleted: true, deletedAt: all[idx].deletedAt });
+    this._afterLedgerChange(t.hubShopId);
+    this._afterLedgerChange(t.branchShopId);
+    return true;
+  },
+
+  // Pending totals: per branch (to receive at the hub) and per shop
+  getBranchBillSummary(shopId = null) {
+    const pending = this.getBranchBills(null).filter(b => b.status !== 'received');
+    const byBranch = {};
+    let toReceive = 0, toHandOver = 0;
+    pending.forEach(b => {
+      const amt = parseFloat(b.amount) || 0;
+      if (!byBranch[b.branchShopId]) byBranch[b.branchShopId] = { amount: 0, count: 0 };
+      byBranch[b.branchShopId].amount += amt;
+      byBranch[b.branchShopId].count++;
+      if (!shopId || b.hubShopId === shopId) toReceive += amt;
+      if (!shopId || b.branchShopId === shopId) toHandOver += amt;
+    });
+    return { byBranch, toReceive, toHandOver, pendingCount: pending.length };
+  },
+
   getBankTransactions(shopId = null, date = null) {
     let list = (this._getStorage(this.BANK_TRANSACTIONS_KEY, []) || []).filter(t => t && !t.deleted);
     if (shopId && shopId !== 'all') {
